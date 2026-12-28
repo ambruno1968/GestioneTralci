@@ -253,7 +253,7 @@
       if (forcePull) {
         throw new Error((res && res.error) || 'Impossibile scaricare il database da Google Drive');
       }
-      return { ok: false, updated: false, reason: (res && res.reason) || 'error' };
+      return { ok: false, updated: false, reason: (res && res.reason) || 'error', error: (res && res.error) || '' };
     })();
 
     try {

@@ -267,11 +267,7 @@ class DriveClient {
 
     const refreshToken = this.config.refreshToken;
     const user = this.getUserInfo();
-    if ((user && user.email) || refreshToken) {
-      this.silentRefreshToken().catch(() => {});
-      return true;
-    }
-    return false;
+    return !!((user && user.email) || refreshToken);
   }
 
   getToken() {
@@ -290,9 +286,6 @@ class DriveClient {
       const exp = localStorage.getItem(DRIVE_TOKEN_EXPIRES_KEY);
       if (exp) {
         const expNum = Number(exp);
-        if (Date.now() > expNum - 10 * 60 * 1000) {
-          this.silentRefreshToken().catch(() => {});
-        }
         if (Date.now() > expNum) {
           return null;
         }
@@ -302,13 +295,23 @@ class DriveClient {
     return null;
   }
 
+  isTokenExpiringSoon(windowMs = 10 * 60 * 1000) {
+    try {
+      const exp = Number(localStorage.getItem(DRIVE_TOKEN_EXPIRES_KEY) || 0);
+      return !exp || Date.now() > exp - windowMs;
+    } catch {
+      return true;
+    }
+  }
+
   async getValidToken() {
     const current = this.getToken();
-    if (current) return current;
+    if (current && !this.isTokenExpiringSoon(2 * 60 * 1000)) return current;
     if (this.isConnected()) {
-      return await this.silentRefreshToken();
+      const refreshed = await this.silentRefreshToken();
+      if (refreshed) return refreshed;
     }
-    return null;
+    return current || null;
   }
 
   setToken(token, expiresInSeconds = 3600, refreshToken) {
@@ -542,13 +545,30 @@ class DriveClient {
     return null;
   }
 
-  setCachedDb(dbObj) {
+  setCachedDb(dbObj, updateSyncTime = false) {
     try {
       localStorage.setItem(DB_CACHE_KEY, JSON.stringify(dbObj));
-      localStorage.setItem(DB_SYNC_TIME_KEY, new Date().toISOString());
+      if (updateSyncTime) {
+        localStorage.setItem(DB_SYNC_TIME_KEY, new Date().toISOString());
+      }
     } catch (e) {
       console.error('Errore salvataggio cache locale:', e);
     }
+  }
+
+  markSyncedNow() {
+    try {
+      localStorage.setItem(DB_SYNC_TIME_KEY, new Date().toISOString());
+    } catch (_) {}
+  }
+
+  async parseDriveError(res, fallbackLabel) {
+    let detail = res.statusText || '';
+    try {
+      const data = await res.clone().json();
+      if (data?.error?.message) detail = data.error.message;
+    } catch (_) {}
+    return `${fallbackLabel} (${res.status})${detail ? ': ' + detail : ''}`;
   }
 
   getLastSyncTime() {
@@ -596,18 +616,19 @@ class DriveClient {
       const safeFolderName = this.config.folderName.replace(/'/g, "\\'");
       const folderQuery = `(name = '${safeFolderName}' or name = 'Gestionale Tralci' or name = 'Registro Chiesa') and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
       let folderRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(folderQuery)}&fields=files(id,name)&pageSize=5`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(folderQuery)}&fields=files(id,name)&pageSize=5&_t=${Date.now()}`,
+        { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
       );
 
       if (folderRes.status === 401 && !retried) {
+        this.invalidateExpiredAccessToken();
         const refreshed = await this.refreshAccessToken();
         if (refreshed) return this.downloadDb(true);
         throw new Error('Token scaduto. Effettua nuovamente l\'accesso.');
       }
 
       if (!folderRes.ok) {
-        throw new Error(`Errore Drive (${folderRes.status}): ${folderRes.statusText}`);
+        throw new Error(await this.parseDriveError(folderRes, 'Errore Drive'));
       }
 
       const folderData = await folderRes.json();
@@ -621,17 +642,18 @@ class DriveClient {
       // 2. Trova il file db.json nella cartella
       const fileQuery = `'${folder.id}' in parents and name = '${this.config.fileName}' and trashed = false`;
       const fileRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fileQuery)}&fields=files(id,name,modifiedTime)&pageSize=5`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fileQuery)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=5&_t=${Date.now()}`,
+        { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
       );
 
       if (fileRes.status === 401 && !retried) {
+        this.invalidateExpiredAccessToken();
         const refreshed = await this.refreshAccessToken();
         if (refreshed) return this.downloadDb(true);
       }
 
       if (!fileRes.ok) {
-        throw new Error(`Errore ricerca db.json (${fileRes.status})`);
+        throw new Error(await this.parseDriveError(fileRes, 'Errore ricerca db.json'));
       }
 
       const fileData = await fileRes.json();
@@ -644,21 +666,22 @@ class DriveClient {
 
       // 3. Scarica il contenuto JSON
       const downloadRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        `https://www.googleapis.com/drive/v3/files/${file.id}?alt=media&_t=${Date.now()}`,
+        { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
       );
 
       if (downloadRes.status === 401 && !retried) {
+        this.invalidateExpiredAccessToken();
         const refreshed = await this.refreshAccessToken();
         if (refreshed) return this.downloadDb(true);
       }
 
       if (!downloadRes.ok) {
-        throw new Error(`Errore download db.json (${downloadRes.status})`);
+        throw new Error(await this.parseDriveError(downloadRes, 'Errore download db.json'));
       }
 
       const remoteDb = await downloadRes.json();
-      this.setCachedDb(remoteDb);
+      this.setCachedDb(remoteDb, true);
       this.status = 'synced';
       this.notifyStatus();
       return { success: true, db: remoteDb, fileId: file.id, modifiedTime: file.modifiedTime || null };
@@ -702,14 +725,19 @@ class DriveClient {
       const safeUploadFolderName = this.config.folderName.replace(/'/g, "\\'");
       const uploadFolderQuery = `(name = '${safeUploadFolderName}' or name = 'Gestionale Tralci' or name = 'Registro Chiesa') and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
       let folderRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(uploadFolderQuery)}&fields=files(id,name)&pageSize=5`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(uploadFolderQuery)}&fields=files(id,name)&pageSize=5&_t=${Date.now()}`,
+        { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
       );
 
       if (folderRes.status === 401 && !retried) {
+        this.invalidateExpiredAccessToken();
         const refreshed = await this.refreshAccessToken();
         if (refreshed) return this.uploadDb(dbObj, true);
-        throw new Error('Token scaduto.');
+        throw new Error('Token scaduto. Effettua nuovamente l\'accesso.');
+      }
+
+      if (!folderRes.ok) {
+        throw new Error(await this.parseDriveError(folderRes, 'Errore ricerca cartella Drive'));
       }
 
       let folderData = await folderRes.json();
@@ -728,6 +756,9 @@ class DriveClient {
             mimeType: 'application/vnd.google-apps.folder'
           })
         });
+        if (!createFolderRes.ok) {
+          throw new Error(await this.parseDriveError(createFolderRes, 'Errore creazione cartella Drive'));
+        }
         const createdFolder = await createFolderRes.json();
         folderId = createdFolder.id;
       }
@@ -735,34 +766,41 @@ class DriveClient {
       // 2. Cerca se db.json esiste già nella cartella
       const fileQuery = `'${folderId}' in parents and name = '${this.config.fileName}' and trashed = false`;
       const fileRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fileQuery)}&fields=files(id,name)&pageSize=5`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fileQuery)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=5&_t=${Date.now()}`,
+        { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
       );
+
+      if (fileRes.status === 401 && !retried) {
+        this.invalidateExpiredAccessToken();
+        const refreshed = await this.refreshAccessToken();
+        if (refreshed) return this.uploadDb(dbObj, true);
+        throw new Error('Token scaduto.');
+      }
+
+      if (!fileRes.ok) {
+        throw new Error(await this.parseDriveError(fileRes, 'Errore ricerca db.json'));
+      }
+
       const fileData = await fileRes.json();
       const existingFile = fileData.files && fileData.files[0];
 
       const jsonStr = JSON.stringify(dbObj, null, 2);
 
-      let uploadUrl, uploadMethod;
-      if (existingFile) {
-        uploadUrl = `https://www.googleapis.com/upload/drive/v3/files/${existingFile.id}?uploadType=media`;
-        uploadMethod = 'PATCH';
-      } else {
-        uploadUrl = `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart`;
-        uploadMethod = 'POST';
-      }
-
       let res;
       if (existingFile) {
+        const uploadUrl = `https://www.googleapis.com/upload/drive/v3/files/${existingFile.id}?uploadType=media&fields=id,name,modifiedTime`;
         res = await fetch(uploadUrl, {
-          method: uploadMethod,
+          method: 'POST',
+          cache: 'no-store',
           headers: {
             Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json'
+            'X-HTTP-Method-Override': 'PATCH',
+            'Content-Type': 'application/json; charset=UTF-8'
           },
           body: jsonStr
         });
       } else {
+        const uploadUrl = `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime`;
         const boundary = '-------314159265358979323846';
         const delimiter = "\r\n--" + boundary + "\r\n";
         const closeDelim = "\r\n--" + boundary + "--";
@@ -776,12 +814,13 @@ class DriveClient {
           'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
           JSON.stringify(metadata) +
           delimiter +
-          'Content-Type: application/json\r\n\r\n' +
+          'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
           jsonStr +
           closeDelim;
 
         res = await fetch(uploadUrl, {
-          method: uploadMethod,
+          method: 'POST',
+          cache: 'no-store',
           headers: {
             Authorization: `Bearer ${token}`,
             'Content-Type': `multipart/related; boundary=${boundary}`
@@ -791,16 +830,18 @@ class DriveClient {
       }
 
       if (res.status === 401 && !retried) {
+        this.invalidateExpiredAccessToken();
         const refreshed = await this.refreshAccessToken();
         if (refreshed) return this.uploadDb(dbObj, true);
       }
 
       if (!res.ok) {
-        throw new Error(`Errore upload (${res.status}): ${res.statusText}`);
+        throw new Error(await this.parseDriveError(res, 'Errore upload db.json'));
       }
 
-      localStorage.setItem(DB_SYNC_TIME_KEY, new Date().toISOString());
+      this.markSyncedNow();
       this.status = 'synced';
+      this.lastError = null;
       this.notifyStatus();
       return { success: true };
     } catch (err) {

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b545d">
+  <title>ProtocolloTralci — Registro & Archivio Documenti</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="styles.css?v=0.1.0">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-badge">🗂️</div>
+        <div>
+          <div class="brand-title">ProtocolloTralci <span class="version-tag">v0.1.0</span></div>
+          <div class="brand-sub">Registro Protocollo &amp; Archivio Segreteria · Come Tralci - Novara</div>
+        </div>
+      </div>
+      <nav class="main-nav" id="main-nav">
+        <button type="button" class="nav-btn active" data-view="registro">📋 Registro</button>
+        <button type="button" class="nav-btn" data-view="dashboard">📊 Riepilogo</button>
+        <button type="button" class="nav-btn" data-view="impostazioni">⚙️ Impostazioni</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" id="app-root">
+    <!-- Contenuto renderizzato da app.js -->
+  </main>
+
+  <footer class="app-footer">
+    <b>ProtocolloTralci</b> • v0.1.0 • Ecosistema Come Tralci - Novara
+  </footer>
+
+  <!-- Modale universale -->
+  <dialog id="dlg" class="dlg">
+    <form id="dlg-form" method="dialog">
+      <div class="dlg-head">
+        <h3 id="dlg-title">Titolo</h3>
+        <button type="button" class="icon-btn" id="dlg-close" aria-label="Chiudi">✕</button>
+      </div>
+      <div class="dlg-body" id="dlg-body"></div>
+      <div class="dlg-actions" id="dlg-actions"></div>
+    </form>
+  </dialog>
+
+  <div id="toasts" class="toasts"></div>
+
+  <script src="app.js?v=0.1.0"></script>
+</body>
+</html>

@@ -18,18 +18,25 @@ if (!fs.existsSync(SRC)) {
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
 
-const files = fs.readdirSync(SRC);
-for (const f of files) {
-  const srcFile = path.join(SRC, f);
-  const destFile = path.join(OUT, f);
-  if (fs.statSync(srcFile).isFile()) {
-    fs.copyFileSync(srcFile, destFile);
+function copyRecursive(srcDir, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir)) {
+    const srcPath = path.join(srcDir, entry);
+    const destPath = path.join(destDir, entry);
+    const stat = fs.statSync(srcPath);
+    if (stat.isDirectory()) {
+      copyRecursive(srcPath, destPath);
+    } else if (stat.isFile()) {
+      fs.copyFileSync(srcPath, destPath);
+    }
   }
 }
+
+copyRecursive(SRC, OUT);
 
 // Assicura file .nojekyll per GitHub Pages
 fs.writeFileSync(path.join(OUT, '.nojekyll'), '');
 
-console.log('✅ PWA generata con successo in /docs (' + fs.readdirSync(OUT).length + ' file):');
+console.log('✅ PWA generata con successo in /docs (' + fs.readdirSync(OUT).length + ' voci root):');
 fs.readdirSync(OUT).forEach(f => console.log('  -', f));
 

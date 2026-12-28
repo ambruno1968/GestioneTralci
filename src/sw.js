@@ -1,7 +1,7 @@
 /* Service Worker - GestioneTralci PWA
  * Garantisce il funzionamento 100% offline su qualsiasi dispositivo (Chromebook, PC, Mac, Tablet, Smartphone).
  */
-const CACHE = 'gestione-tralci-pwa-v2.6';
+const CACHE = 'gestione-tralci-pwa-v2.7.0';
 const SHELL = [
   './',
   'index.html',
@@ -22,7 +22,10 @@ const SHELL = [
   'qrcode-brand.png',
   'qrcode-flyer.png',
   'favicon.ico',
-  'manifest.webmanifest'
+  'manifest.webmanifest',
+  'protocollo/index.html',
+  'protocollo/styles.css',
+  'protocollo/app.js'
 ];
 
 self.addEventListener('install', e => {

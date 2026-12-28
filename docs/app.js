@@ -483,6 +483,8 @@ function openTabsMenuModal() {
     { id: 'sostenuti', icon: '🟠', title: 'Registro Sostenuti', desc: 'Persone e famiglie assistite caritativamente', count: sostenuti.length, badgeCls: 'sostenuto' },
     { id: 'non-attivi', icon: '🔴', title: 'Membri Non Attivi', desc: 'Fedeli trasferiti, dimessi o non attivi', count: nonAttivi.length, badgeCls: 'danger' },
     { id: 'famiglie', icon: '👨‍👩‍👧‍👦', title: 'Nuclei Familiari', desc: 'Ruolini familiari, ruoli e collegamenti', count: famiglieCount, badgeCls: 'green' },
+    { id: 'sacramenti', icon: '🌊', title: 'Sacramenti & Battesimi', desc: 'Gestione, correzione ed eliminazione battesimi', count: null },
+    { id: 'protocollo', icon: '🗂️', title: 'Protocollo & Documenti', desc: 'Registro separato: utenze, privacy, fatture, bar e archivio cartaceo', count: null },
     { id: 'impostazioni', icon: '⚙️', title: 'Impostazioni & Cloud', desc: 'Dati comunità, sincronizzazione Drive, backup JSON/CSV', count: null },
     { id: 'wiki', icon: '📖', title: 'Guida Utente & Manuale', desc: 'Manuale d\'uso canonico ed istruzioni operative', count: null }
   ];
@@ -748,6 +750,12 @@ function renderCurrentTab() {
       break;
     case 'famiglie':
       renderFamiglie(main);
+      break;
+    case 'sacramenti':
+      renderSacramenti(main);
+      break;
+    case 'protocollo':
+      renderProtocollo(main);
       break;
     case 'impostazioni':
       renderImpostazioni(main);
@@ -1230,10 +1238,43 @@ function updateRegistroTable(tipo = 'tutti') {
   });
 }
 
+// ---------------------------------------------------------------- VISTA: PROTOCOLLO & DOCUMENTI (MODULO SEPARATO)
+function renderProtocollo(container) {
+  container.innerHTML = `
+    <div class="toolbar" style="margin-bottom:10px;">
+      <h2>🗂️ Protocollo &amp; Archivio Documenti</h2>
+      <span class="muted small" style="margin-left:6px;">(Modulo separato: database e allegati indipendenti dal registro membri)</span>
+      <div class="spacer"></div>
+      <a href="protocollo/index.html" target="_blank" class="btn small" title="Apri ProtocolloTralci in una scheda dedicata">↗️ Apri a schermo intero</a>
+    </div>
+    <div class="card" style="padding:0; overflow:hidden;">
+      <iframe
+        id="protocollo-frame"
+        src="protocollo/index.html?embedded=1"
+        title="ProtocolloTralci - Registro Documenti"
+        style="width:100%; height:calc(100vh - 210px); min-height:620px; border:0; display:block; background:#fff;"
+      ></iframe>
+    </div>
+  `;
+}
+
 // ---------------------------------------------------------------- VISTA: SACRAMENTI
 function renderSacramenti(container) {
   const baList = state.members.filter(m => m.battesimoAcqua);
   const ssList = state.members.filter(m => m.battesimoSpiritoSanto);
+  const filterMode = state.sacramentiFilter || 'tutti';
+  const searchQ = (state.sacramentiSearch || '').trim().toLowerCase();
+
+  const filtered = state.members.filter(m => {
+    if (filterMode === 'ba' && !m.battesimoAcqua) return false;
+    if (filterMode === 'ss' && !m.battesimoSpiritoSanto) return false;
+    if (filterMode === 'attesa' && (m.battesimoAcqua && m.battesimoSpiritoSanto)) return false;
+    if (searchQ) {
+      const hay = `${m.cognome || ''} ${m.nome || ''} ${m.protocollo ?? m.id} ${m.dataBA || ''} ${m.dataSS || ''}`.toLowerCase();
+      if (!hay.includes(searchQ)) return false;
+    }
+    return true;
+  });
 
   container.innerHTML = `
     <div class="toolbar">
@@ -1258,8 +1299,19 @@ function renderSacramenti(container) {
     </div>
 
     <div class="card pad">
-      <h3>📜 Elenco Dettagliato Battesimi Membri</h3>
-      <div class="table-wrap" style="margin-top:14px;">
+      <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; margin-bottom:12px;">
+        <h3 style="margin:0;">📜 Elenco Dettagliato Battesimi Membri</h3>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+          <input type="search" id="sacr-search" value="${escapeHtml(state.sacramentiSearch || '')}" placeholder="Cerca membro, prot. o data…" style="padding:6px 10px; font-size:13px; min-width:210px;">
+          <select id="sacr-filter" style="padding:6px 10px; font-size:13px;">
+            <option value="tutti" ${filterMode === 'tutti' ? 'selected' : ''}>Tutti i membri (${state.members.length})</option>
+            <option value="ba" ${filterMode === 'ba' ? 'selected' : ''}>Con Battesimo in Acqua (${baList.length})</option>
+            <option value="ss" ${filterMode === 'ss' ? 'selected' : ''}>Con Battesimo Spirito Santo (${ssList.length})</option>
+            <option value="attesa" ${filterMode === 'attesa' ? 'selected' : ''}>In attesa / incompleti</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap" style="margin-top:8px;">
         <table>
           <thead>
             <tr>
@@ -1269,11 +1321,13 @@ function renderSacramenti(container) {
               <th>Data / Anno Acqua</th>
               <th>Battesimo Spirito Santo</th>
               <th>Data / Anno Spirito Santo</th>
-              <th style="text-align:right;">Scheda</th>
+              <th style="text-align:right; min-width:220px;">Gestione</th>
             </tr>
           </thead>
           <tbody>
-            ${state.members.map(m => `
+            ${filtered.length ? filtered.map(m => {
+              const hasAny = !!m.battesimoAcqua || !!m.battesimoSpiritoSanto;
+              return `
               <tr>
                 <td style="text-align:center;"><span class="prot-pill">#${m.protocollo ?? m.id}</span></td>
                 <td style="font-weight:700;">${escapeHtml(m.cognome)} ${escapeHtml(m.nome)}</td>
@@ -1285,16 +1339,192 @@ function renderSacramenti(container) {
                   ${m.battesimoSpiritoSanto ? '<span class="badge amber">🕊️ Ricevuto</span>' : '<span class="badge gray">In attesa</span>'}
                 </td>
                 <td style="font-weight:600; color:#b45309;">${escapeHtml(formatDate(m.dataSS))}</td>
-                <td style="text-align:right;">
-                  <button class="btn small" onclick="handlePrintAction('/api/print/member/${m.id}')">🖨️ Scheda</button>
+                <td style="text-align:right; white-space:nowrap;">
+                  <button type="button" class="btn small" data-sacr-edit="${m.id}" title="Correggi o inserisci date battesimo">✏️ Correggi</button>
+                  ${hasAny ? `<button type="button" class="btn small danger" data-sacr-del="${m.id}" title="Elimina battesimo/i di questo membro">🗑️ Elimina</button>` : ''}
+                  <button type="button" class="btn small" onclick="handlePrintAction('/api/print/member/${m.id}')" title="Stampa scheda membro">🖨️</button>
                 </td>
-              </tr>
-            `).join('')}
+              </tr>`;
+            }).join('') : `
+              <tr><td colspan="7" class="muted" style="text-align:center; padding:24px;">Nessun membro trovato con i filtri selezionati.</td></tr>
+            `}
           </tbody>
         </table>
       </div>
     </div>
   `;
+
+  $('sacr-filter')?.addEventListener('change', e => {
+    state.sacramentiFilter = e.target.value;
+    renderSacramenti(container);
+  });
+
+  $('sacr-search')?.addEventListener('input', e => {
+    const pos = e.target.selectionStart;
+    state.sacramentiSearch = e.target.value;
+    renderSacramenti(container);
+    const inp = $('sacr-search');
+    if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+  });
+
+  container.querySelectorAll('[data-sacr-edit]').forEach(btn => {
+    btn.addEventListener('click', () => openEditSacramentModal(btn.getAttribute('data-sacr-edit'), container));
+  });
+
+  container.querySelectorAll('[data-sacr-del]').forEach(btn => {
+    btn.addEventListener('click', () => openDeleteSacramentModal(btn.getAttribute('data-sacr-del'), container));
+  });
+}
+
+async function saveSacramentFields(member, updates, container) {
+  const payload = { ...member, ...updates };
+  await api('PUT', `/api/members/${member.id}`, payload);
+  await loadAllData();
+  if (container && state.currentTab === 'sacramenti') {
+    renderSacramenti(container);
+  }
+}
+
+function openEditSacramentModal(memberId, container) {
+  const m = state.members.find(x => String(x.id) === String(memberId));
+  if (!m) return;
+  const dlg = $('dlg');
+  dlg.innerHTML = `
+    <div class="dialog-header">
+      <h3 style="margin:0;">✏️ Correggi Sacramenti — ${escapeHtml(m.cognome)} ${escapeHtml(m.nome)}</h3>
+      <button type="button" class="close-btn" id="sacr-dlg-close">✕</button>
+    </div>
+    <form id="sacr-edit-form">
+      <div class="dialog-body" style="padding:16px; display:flex; flex-direction:column; gap:14px;">
+        <div class="card" style="padding:12px; background:#f0f9ff; border:1px solid #bae6fd;">
+          <div style="font-weight:700; color:#0369a1; margin-bottom:8px;">🌊 Battesimo in Acqua</div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <div>
+              <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Stato</label>
+              <select id="sacr-ba">
+                <option value="true" ${m.battesimoAcqua ? 'selected' : ''}>Sì (Ricevuto)</option>
+                <option value="false" ${!m.battesimoAcqua ? 'selected' : ''}>No (In attesa)</option>
+              </select>
+            </div>
+            <div>
+              <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Data / Anno</label>
+              <input type="text" id="sacr-data-ba" value="${escapeHtml(m.dataBA || '')}" placeholder="es. 2024 o 2024-06-15">
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="padding:12px; background:#fffbeb; border:1px solid #fde68a;">
+          <div style="font-weight:700; color:#b45309; margin-bottom:8px;">🕊️ Battesimo nello Spirito Santo</div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <div>
+              <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Stato</label>
+              <select id="sacr-ss">
+                <option value="true" ${m.battesimoSpiritoSanto ? 'selected' : ''}>Sì (Ricevuto)</option>
+                <option value="false" ${!m.battesimoSpiritoSanto ? 'selected' : ''}>No (In attesa)</option>
+              </select>
+            </div>
+            <div>
+              <label style="display:block; font-size:12px; font-weight:700; margin-bottom:4px;">Data / Anno</label>
+              <input type="text" id="sacr-data-ss" value="${escapeHtml(m.dataSS || '')}" placeholder="es. 2024 o 2024-06-15">
+            </div>
+          </div>
+        </div>
+
+        <div class="muted small">
+          Nota: la modifica aggiorna solo i dati dei sacramenti e la relativa data; l'anagrafica del membro resta intatta.
+        </div>
+      </div>
+      <div class="dialog-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:12px 16px; border-top:1px solid var(--line);">
+        <button type="button" class="btn" id="sacr-dlg-cancel">Annulla</button>
+        <button type="submit" class="btn primary">💾 Salva correzione</button>
+      </div>
+    </form>
+  `;
+  if (!dlg.open) dlg.showModal();
+  $('sacr-dlg-close')?.addEventListener('click', () => dlg.close());
+  $('sacr-dlg-cancel')?.addEventListener('click', () => dlg.close());
+  $('sacr-edit-form')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const ba = $('sacr-ba').value === 'true';
+    const ss = $('sacr-ss').value === 'true';
+    const dataBA = ba ? $('sacr-data-ba').value.trim() : '';
+    const dataSS = ss ? $('sacr-data-ss').value.trim() : '';
+    try {
+      await saveSacramentFields(m, {
+        battesimoAcqua: ba,
+        dataBA,
+        battesimoSpiritoSanto: ss,
+        dataSS,
+        ruolo: ba ? 'Effettivo' : 'Aderente'
+      }, container);
+      dlg.close();
+      toast('Sacramenti aggiornati con successo!');
+    } catch (err) {
+      toast('Errore salvataggio sacramenti: ' + err.message, 'err');
+    }
+  });
+}
+
+function openDeleteSacramentModal(memberId, container) {
+  const m = state.members.find(x => String(x.id) === String(memberId));
+  if (!m) return;
+  const dlg = $('dlg');
+  dlg.innerHTML = `
+    <div class="dialog-header">
+      <h3 style="margin:0;">🗑️ Elimina Sacramento — ${escapeHtml(m.cognome)} ${escapeHtml(m.nome)}</h3>
+      <button type="button" class="close-btn" id="sacr-del-close">✕</button>
+    </div>
+    <div class="dialog-body" style="padding:16px; display:flex; flex-direction:column; gap:10px;">
+      <p style="margin:0; font-size:13.5px;">
+        Seleziona quale registrazione di sacramento vuoi rimuovere. <strong>Il membro non verrà eliminato dall'anagrafica.</strong>
+      </p>
+      ${m.battesimoAcqua ? `
+        <button type="button" class="btn danger" id="btn-del-ba" style="justify-content:center;">
+          🗑️ Elimina Battesimo in Acqua ${m.dataBA ? `(${escapeHtml(formatDate(m.dataBA))})` : ''}
+        </button>` : ''}
+      ${m.battesimoSpiritoSanto ? `
+        <button type="button" class="btn danger" id="btn-del-ss" style="justify-content:center;">
+          🗑️ Elimina Battesimo nello Spirito Santo ${m.dataSS ? `(${escapeHtml(formatDate(m.dataSS))})` : ''}
+        </button>` : ''}
+      ${(m.battesimoAcqua && m.battesimoSpiritoSanto) ? `
+        <button type="button" class="btn danger" id="btn-del-both" style="justify-content:center;">
+          🗑️ Elimina entrambi i sacramenti
+        </button>` : ''}
+    </div>
+    <div class="dialog-footer" style="display:flex; justify-content:flex-end; padding:12px 16px; border-top:1px solid var(--line);">
+      <button type="button" class="btn" id="sacr-del-cancel">Annulla</button>
+    </div>
+  `;
+  if (!dlg.open) dlg.showModal();
+  $('sacr-del-close')?.addEventListener('click', () => dlg.close());
+  $('sacr-del-cancel')?.addEventListener('click', () => dlg.close());
+
+  $('btn-del-ba')?.addEventListener('click', async () => {
+    if (!confirm(`Eliminare il Battesimo in Acqua di ${m.cognome} ${m.nome}?`)) return;
+    await saveSacramentFields(m, { battesimoAcqua: false, dataBA: '', ruolo: 'Aderente' }, container);
+    dlg.close();
+    toast('Battesimo in Acqua eliminato');
+  });
+
+  $('btn-del-ss')?.addEventListener('click', async () => {
+    if (!confirm(`Eliminare il Battesimo nello Spirito Santo di ${m.cognome} ${m.nome}?`)) return;
+    await saveSacramentFields(m, { battesimoSpiritoSanto: false, dataSS: '' }, container);
+    dlg.close();
+    toast('Battesimo nello Spirito Santo eliminato');
+  });
+
+  $('btn-del-both')?.addEventListener('click', async () => {
+    if (!confirm(`Eliminare entrambi i sacramenti di ${m.cognome} ${m.nome}?`)) return;
+    await saveSacramentFields(m, {
+      battesimoAcqua: false,
+      dataBA: '',
+      battesimoSpiritoSanto: false,
+      dataSS: '',
+      ruolo: 'Aderente'
+    }, container);
+    dlg.close();
+    toast('Sacramenti eliminati');
+  });
 }
 
 // ---------------------------------------------------------------- VISTA: FAMIGLIE
@@ -3560,7 +3790,7 @@ function renderWiki(container) {
       <div>
         <h2 style="font-size:18px; margin:0; display:flex; align-items:center; gap:8px;">
           📖 Manuale d'Uso &amp; Wiki di GestioneTralci
-          <span class="badge effettivo" style="font-size:12px;">v2.6</span>
+          <span class="badge effettivo" style="font-size:12px;">v2.7.0</span>
         </h2>
         <div class="muted small">Guida operativa completa, registri canonici, fascicoli membri, famiglie e cloud sync</div>
       </div>
