@@ -344,6 +344,21 @@ function handleAppQuit() {
 // ---------------------------------------------------------------- Routing e Tab
 // ---------------------------------------------------------------- Routing, Menù a Schede e Navigazione
 function initNavigation() {
+  // Macro menù: Registro di Chiesa vs Segreteria
+  document.querySelectorAll('.macro-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const macro = btn.getAttribute('data-macro');
+      if (window.Android && typeof window.Android.vibrate === 'function') {
+        window.Android.vibrate(18);
+      }
+      if (macro === 'segreteria') {
+        location.hash = '#protocollo';
+      } else {
+        location.hash = '#tutti';
+      }
+    });
+  });
+
   const links = document.querySelectorAll('.tabs a');
   links.forEach(a => {
     a.addEventListener('click', e => {
@@ -437,19 +452,32 @@ function initNavigation() {
   });
 }
 
+const SEGRETERIA_TABS = ['protocollo', 'impostazioni', 'wiki'];
+
+function getMacroForTab(tab) {
+  return SEGRETERIA_TABS.includes(tab) ? 'segreteria' : 'registro';
+}
+
 function setTab(tab) {
   if (!tab || tab === 'dashboard' || tab === 'schedario' || tab === 'membri') {
     tab = 'tutti';
   }
   state.currentTab = tab;
+  const activeMacro = getMacroForTab(tab);
+
+  document.querySelectorAll('.macro-tab-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-macro') === activeMacro);
+  });
 
   document.querySelectorAll('.tabs a').forEach(a => {
     const tabName = a.getAttribute('data-tab');
+    const group = a.getAttribute('data-macro-group') || getMacroForTab(tabName);
+    a.classList.toggle('macro-hidden', group !== activeMacro);
     a.classList.toggle('active', tabName === tab);
   });
 
   // Aggiorna stato attivo nella bottom nav
-  const isMemberTab = ['tutti', 'effettivi', 'aderenti', 'vedove', 'sostenuti', 'non-attivi'].includes(tab);
+  const isMemberTab = ['tutti', 'effettivi', 'aderenti', 'vedove', 'sostenuti', 'non-attivi', 'famiglie', 'sacramenti'].includes(tab);
   document.querySelectorAll('.bottom-tab-item[data-bottom-tab]').forEach(btn => {
     const bTab = btn.getAttribute('data-bottom-tab');
     if (bTab === 'tutti') {
@@ -475,7 +503,7 @@ function openTabsMenuModal() {
   const nonAttivi = state.members.filter(m => (m.stato || 'Attivo') !== 'Attivo');
   const famiglieCount = (state.families || []).length;
 
-  const tabsConfig = [
+  const registroTabs = [
     { id: 'tutti', icon: '👥', title: 'Registro Generale', desc: 'Tutti i membri fedeli registrati nella comunità', count: attivi.length, badgeCls: 'blue' },
     { id: 'effettivi', icon: '🟢', title: 'Membri Effettivi', desc: 'Fedeli battezzati in acqua comunicanti', count: effettivi.length, badgeCls: 'effettivo' },
     { id: 'aderenti', icon: '🔵', title: 'Membri Aderenti', desc: 'Fedeli aderenti, simpatizzanti e catecumeni', count: aderenti.length, badgeCls: 'aderente' },
@@ -483,11 +511,27 @@ function openTabsMenuModal() {
     { id: 'sostenuti', icon: '🟠', title: 'Registro Sostenuti', desc: 'Persone e famiglie assistite caritativamente', count: sostenuti.length, badgeCls: 'sostenuto' },
     { id: 'non-attivi', icon: '🔴', title: 'Membri Non Attivi', desc: 'Fedeli trasferiti, dimessi o non attivi', count: nonAttivi.length, badgeCls: 'danger' },
     { id: 'famiglie', icon: '👨‍👩‍👧‍👦', title: 'Nuclei Familiari', desc: 'Ruolini familiari, ruoli e collegamenti', count: famiglieCount, badgeCls: 'green' },
-    { id: 'sacramenti', icon: '🌊', title: 'Sacramenti & Battesimi', desc: 'Gestione, correzione ed eliminazione battesimi', count: null },
+    { id: 'sacramenti', icon: '🌊', title: 'Sacramenti & Battesimi', desc: 'Gestione, correzione ed eliminazione battesimi', count: null }
+  ];
+
+  const segreteriaTabs = [
     { id: 'protocollo', icon: '🗂️', title: 'Protocollo & Documenti', desc: 'Registro separato: utenze, privacy, fatture, bar e archivio cartaceo', count: null },
     { id: 'impostazioni', icon: '⚙️', title: 'Impostazioni & Cloud', desc: 'Dati comunità, sincronizzazione Drive, backup JSON/CSV', count: null },
     { id: 'wiki', icon: '📖', title: 'Guida Utente & Manuale', desc: 'Manuale d\'uso canonico ed istruzioni operative', count: null }
   ];
+
+  const renderTabCard = t => `
+    <div class="tab-menu-card ${state.currentTab === t.id ? 'active' : ''}" data-target-tab="${t.id}">
+      <div class="tab-menu-card-icon">${t.icon}</div>
+      <div class="tab-menu-card-info">
+        <div class="tab-menu-card-title">
+          ${escapeHtml(t.title)}
+          ${t.count !== null ? `<span class="badge ${t.badgeCls || 'gray'}" style="font-size:11px; padding:1px 6px;">${t.count}</span>` : ''}
+        </div>
+        <div class="tab-menu-card-desc">${escapeHtml(t.desc)}</div>
+      </div>
+    </div>
+  `;
 
   dlg.innerHTML = `
     <div class="dialog-header">
@@ -497,22 +541,13 @@ function openTabsMenuModal() {
       <button class="close-btn" id="btn-close-tabs-menu" title="Chiudi menù">✕</button>
     </div>
     <div class="dialog-body" style="padding:16px;">
-      <div style="font-size:13px; color:var(--muted); margin-bottom:14px;">
-        Seleziona rapidamente la scheda di lavoro desiderata:
-      </div>
+      <div class="tab-menu-section-title">⛪ Registro di Chiesa</div>
       <div class="tab-menu-grid">
-        ${tabsConfig.map(t => `
-          <div class="tab-menu-card ${state.currentTab === t.id ? 'active' : ''}" data-target-tab="${t.id}">
-            <div class="tab-menu-card-icon">${t.icon}</div>
-            <div class="tab-menu-card-info">
-              <div class="tab-menu-card-title">
-                ${escapeHtml(t.title)}
-                ${t.count !== null ? `<span class="badge ${t.badgeCls || 'gray'}" style="font-size:11px; padding:1px 6px;">${t.count}</span>` : ''}
-              </div>
-              <div class="tab-menu-card-desc">${escapeHtml(t.desc)}</div>
-            </div>
-          </div>
-        `).join('')}
+        ${registroTabs.map(renderTabCard).join('')}
+      </div>
+      <div class="tab-menu-section-title">🗂️ Segreteria</div>
+      <div class="tab-menu-grid">
+        ${segreteriaTabs.map(renderTabCard).join('')}
       </div>
     </div>
   `;
@@ -3790,7 +3825,7 @@ function renderWiki(container) {
       <div>
         <h2 style="font-size:18px; margin:0; display:flex; align-items:center; gap:8px;">
           📖 Manuale d'Uso &amp; Wiki di GestioneTralci
-          <span class="badge effettivo" style="font-size:12px;">v2.7.0</span>
+          <span class="badge effettivo" style="font-size:12px;">v2.8.0</span>
         </h2>
         <div class="muted small">Guida operativa completa, registri canonici, fascicoli membri, famiglie e cloud sync</div>
       </div>

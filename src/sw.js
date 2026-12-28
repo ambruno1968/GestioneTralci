@@ -1,7 +1,7 @@
 /* Service Worker - GestioneTralci PWA
  * Garantisce il funzionamento 100% offline su qualsiasi dispositivo (Chromebook, PC, Mac, Tablet, Smartphone).
  */
-const CACHE = 'gestione-tralci-pwa-v2.7.0';
+const CACHE = 'gestione-tralci-pwa-v2.8.0';
 const SHELL = [
   './',
   'index.html',
