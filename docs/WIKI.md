@@ -2,7 +2,7 @@
 
 > **Gestionale Ecclesiastico · Registri Canonici · Fascicoli Membri · PWA Offline-First · Cloud Sync**  
 > *Chiesa Evangelica Pentecostale e Missionaria «Come Tralci Novara»*  
-> *Versione: 2.9.0 · Autore: Bruno Astemio con Antigravity*
+> *Versione: 2.9.1 · Autore: Bruno Astemio con Antigravity*
 
 ---
 

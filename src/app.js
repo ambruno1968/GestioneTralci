@@ -701,27 +701,106 @@ async function handlePrintAction(url) {
   }
 }
 
-async function handleExportCsvAction(url = '/api/export/csv') {
-  const parsed = new URL(url, 'http://localhost');
-  const reg = parsed.searchParams.get('registro') || '';
-  let csvText = '';
-  if (window.LocalDbEngine && typeof window.LocalDbEngine.generateCsv === 'function') {
-    csvText = window.LocalDbEngine.generateCsv(reg);
-  } else {
-    try {
-      const res = await fetch(url);
-      const data = await res.json().catch(() => null);
-      csvText = data?.csv || (await fetch(url).then(r => r.text()));
-    } catch (_) {}
+function getCurrentFilteredRegistroMembers(tipo = 'tutti') {
+  const meta = getRegistroMeta(tipo);
+  let list = (state.members || []).filter(meta.filterFn);
+
+  // Applica il filtro di ricerca attivo nella vista corrente
+  if (state.search && state.search.trim()) {
+    const q = state.search.trim().toLowerCase();
+    list = list.filter(m => {
+      const allText = `${m.protocollo ?? m.id} ${m.cognome} ${m.nome} ${m.codiceFiscale || ''} ${m.comune || ''} ${m.indirizzo || ''} ${m.telefono || ''} ${m.email || ''} ${m.professione || ''} ${m.ruolo || ''} ${m.statoCivile || ''} ${m.dettaglioSostegno || ''}`.toLowerCase();
+      return allText.includes(q);
+    });
   }
 
-  const suffix = reg && reg !== 'all' ? `_${reg}` : '';
-  const fileName = `Registro_Membri${suffix}_${new Date().toISOString().slice(0, 10)}.csv`;
+  // Applica l'ordinamento attivo nella vista corrente
+  list.sort((a, b) => {
+    if (state.sortField === 'protocollo') {
+      const na = Number(a.protocollo ?? a.id) || 0;
+      const nb = Number(b.protocollo ?? b.id) || 0;
+      return state.sortDir === 'asc' ? na - nb : nb - na;
+    }
+    let va = a[state.sortField] ?? '';
+    let vb = b[state.sortField] ?? '';
+    if (typeof va === 'string') va = va.toLowerCase();
+    if (typeof vb === 'string') vb = vb.toLowerCase();
+    if (va < vb) return state.sortDir === 'asc' ? -1 : 1;
+    if (va > vb) return state.sortDir === 'asc' ? 1 : -1;
+    return 0;
+  });
 
-  if (window.Android && typeof window.Android.saveFile === 'function') {
-    const b64 = btoa(unescape(encodeURIComponent(csvText)));
-    window.Android.saveFile(fileName, b64, 'text/csv');
-    if (!window.PWA_STANDALONE && typeof window.Android.shareText === 'function') {
+  return list;
+}
+
+function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function buildCsvFromList(list) {
+  const headers = [
+    'Protocollo', 'Cognome', 'Nome', 'Luogo di Nascita', 'Provincia Nascita', 'Data di Nascita',
+    'Età', 'Codice Fiscale', 'Stato Civile', 'Indirizzo', 'Comune', 'Provincia', 'Telefono',
+    'Email', 'Titolo di Studio', 'Professione', 'Battesimo in Acqua', 'Data BA',
+    'Battesimo Spirito Santo', 'Data SS', 'Ruolo', 'Vedovo/a', 'Sostenuto/a',
+    'Dettaglio Sostegno', 'Stato', 'Consenso WhatsApp', 'Consenso Foto/Video', 'Note'
+  ];
+  const escCsv = v => {
+    if (v === null || v === undefined) return '""';
+    return `"${String(v).replace(/"/g, '""')}"`;
+  };
+  const rows = list.map(m => [
+    m.protocollo ?? m.id ?? '',
+    m.cognome || '',
+    m.nome || '',
+    m.luogoNascita || '',
+    m.provinciaNascita || '',
+    m.dataNascita || '',
+    calcAge(m.dataNascita) ?? '',
+    m.codiceFiscale || '',
+    m.statoCivile || '',
+    m.indirizzo || '',
+    m.comune || '',
+    m.provincia || '',
+    m.telefono || '',
+    m.email || '',
+    m.titoloStudio || '',
+    m.professione || '',
+    m.battesimoAcqua ? 'Sì' : 'No',
+    m.dataBA || '',
+    m.battesimoSpiritoSanto ? 'Sì' : 'No',
+    m.dataSS || '',
+    m.ruolo || (m.battesimoAcqua ? 'Effettivo' : 'Aderente'),
+    m.isVedovo ? 'Sì' : 'No',
+    m.isSostenuto ? 'Sì' : 'No',
+    m.dettaglioSostegno || '',
+    m.stato || 'Attivo',
+    m.consensoWhatsApp || '',
+    m.consensoFotoVideo || '',
+    m.note || ''
+  ].map(escCsv).join(';'));
+  return '\uFEFF' + [headers.map(escCsv).join(';'), ...rows].join('\r\n');
+}
+
+async function handleExportCsvAction(url = '/api/export/csv') {
+  const parsed = new URL(url, 'http://localhost');
+  const reg = parsed.searchParams.get('registro') || state.currentTab || 'tutti';
+  const list = getCurrentFilteredRegistroMembers(reg);
+  const csvText = buildCsvFromList(list);
+
+  const suffix = reg && reg !== 'all' ? `_${reg}` : '';
+  const searchSuffix = state.search && state.search.trim() ? '_filtrato' : '';
+  const fileName = `Registro_Membri${suffix}${searchSuffix}_${new Date().toISOString().slice(0, 10)}.csv`;
+
+  if (!window.PWA_STANDALONE && window.Android && typeof window.Android.saveFile === 'function') {
+    window.Android.saveFile(fileName, utf8ToBase64(csvText), 'text/csv;charset=utf-8;');
+    if (typeof window.Android.shareText === 'function') {
       window.Android.shareText('Esporta Elenco Membri (CSV)', csvText);
     }
   } else {
@@ -733,20 +812,20 @@ async function handleExportCsvAction(url = '/api/export/csv') {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(blobUrl);
-    toast('Tabella Membri (CSV) esportata con successo!', 'ok');
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    toast(`Esportazione CSV completata (${list.length} membri)!`, 'ok');
   }
 }
 
 async function handleExportExcelAction(url = '/api/export/excel') {
   const parsed = new URL(url, 'http://localhost');
-  const reg = parsed.searchParams.get('registro') || 'tutti';
+  const reg = parsed.searchParams.get('registro') || state.currentTab || 'tutti';
   const meta = getRegistroMeta(reg);
-  const list = (state.members || []).filter(meta.filterFn);
+  const list = getCurrentFilteredRegistroMembers(reg);
 
   const headers = [
     'Protocollo', 'Cognome', 'Nome', 'Luogo di Nascita', 'Prov. Nascita', 'Data di Nascita',
-    'Codice Fiscale', 'Stato Civile', 'Indirizzo', 'Comune', 'Provincia', 'Telefono', 'Email',
+    'Età', 'Codice Fiscale', 'Stato Civile', 'Indirizzo', 'Comune', 'Provincia', 'Telefono', 'Email',
     'Titolo di Studio', 'Professione', 'Battesimo Acqua', 'Data BA', 'Battesimo Spirito Santo',
     'Data SS', 'Ruolo', 'Vedovo/a', 'Sostenuto/a', 'Dettaglio Sostegno', 'Stato',
     'Consenso WhatsApp', 'Consenso Foto/Video', 'Note'
@@ -760,6 +839,7 @@ async function handleExportExcelAction(url = '/api/export/excel') {
       m.luogoNascita || '',
       m.provinciaNascita || '',
       m.dataNascita || '',
+      calcAge(m.dataNascita) ?? '',
       m.codiceFiscale || '',
       m.statoCivile || '',
       m.indirizzo || '',
@@ -782,13 +862,26 @@ async function handleExportExcelAction(url = '/api/export/excel') {
       m.consensoFotoVideo || '',
       m.note || ''
     ];
-    return '<tr>' + cols.map(v => `<td>${escapeHtml(v)}</td>`).join('') + '</tr>';
+    return '<tr>' + cols.map(v => `<td>${escapeHtml(String(v))}</td>`).join('') + '</tr>';
   }).join('');
 
-  const xlsHtml = `<!DOCTYPE html>
+  const sheetName = String(meta.title || 'Registro').replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || 'Registro';
+
+  const xlsHtml = `\uFEFF<!DOCTYPE html>
 <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
 <head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
 <meta charset="utf-8">
+<!--[if gte mso 9]><xml>
+ <x:ExcelWorkbook>
+  <x:ExcelWorksheets>
+   <x:ExcelWorksheet>
+    <x:Name>${escapeHtml(sheetName)}</x:Name>
+    <x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions>
+   </x:ExcelWorksheet>
+  </x:ExcelWorksheets>
+ </x:ExcelWorkbook>
+</xml><![endif]-->
 <style>
   table { border-collapse: collapse; font-family: Arial, sans-serif; font-size: 10pt; }
   th { background-color: #0b192c; color: #ffffff; font-weight: bold; border: 1px solid #94a3b8; padding: 6px 8px; text-align: left; }
@@ -804,11 +897,11 @@ async function handleExportExcelAction(url = '/api/export/excel') {
 </html>`;
 
   const suffix = reg && reg !== 'all' ? `_${reg}` : '';
-  const fileName = `Registro_Membri${suffix}_${new Date().toISOString().slice(0, 10)}.xls`;
+  const searchSuffix = state.search && state.search.trim() ? '_filtrato' : '';
+  const fileName = `Registro_Membri${suffix}${searchSuffix}_${new Date().toISOString().slice(0, 10)}.xls`;
 
-  if (window.Android && typeof window.Android.saveFile === 'function') {
-    const b64 = btoa(unescape(encodeURIComponent(xlsHtml)));
-    window.Android.saveFile(fileName, b64, 'application/vnd.ms-excel');
+  if (!window.PWA_STANDALONE && window.Android && typeof window.Android.saveFile === 'function') {
+    window.Android.saveFile(fileName, utf8ToBase64(xlsHtml), 'application/vnd.ms-excel;charset=utf-8;');
   } else {
     const blob = new Blob([xlsHtml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
     const blobUrl = URL.createObjectURL(blob);
@@ -818,8 +911,8 @@ async function handleExportExcelAction(url = '/api/export/excel') {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(blobUrl);
-    toast('Elenco Membri Excel (.xls) esportato con successo!', 'ok');
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    toast(`Esportazione Excel (.xls) completata (${list.length} membri)!`, 'ok');
   }
 }
 
@@ -1180,33 +1273,7 @@ function updateRegistroTable(tipo = 'tutti') {
   const slot = $('members-table-slot');
   if (!slot) return;
 
-  const meta = getRegistroMeta(tipo);
-  let list = state.members.filter(meta.filterFn);
-
-  // Filtro ricerca full-text immediata
-  if (state.search && state.search.trim()) {
-    const q = state.search.trim().toLowerCase();
-    list = list.filter(m => {
-      const allText = `${m.protocollo ?? m.id} ${m.cognome} ${m.nome} ${m.codiceFiscale || ''} ${m.comune || ''} ${m.indirizzo || ''} ${m.telefono || ''} ${m.email || ''} ${m.professione || ''} ${m.ruolo || ''} ${m.statoCivile || ''} ${m.dettaglioSostegno || ''}`.toLowerCase();
-      return allText.includes(q);
-    });
-  }
-
-  // Ordinamento
-  list.sort((a, b) => {
-    if (state.sortField === 'protocollo') {
-      const na = Number(a.protocollo ?? a.id) || 0;
-      const nb = Number(b.protocollo ?? b.id) || 0;
-      return state.sortDir === 'asc' ? na - nb : nb - na;
-    }
-    let va = a[state.sortField] ?? '';
-    let vb = b[state.sortField] ?? '';
-    if (typeof va === 'string') va = va.toLowerCase();
-    if (typeof vb === 'string') vb = vb.toLowerCase();
-    if (va < vb) return state.sortDir === 'asc' ? -1 : 1;
-    if (va > vb) return state.sortDir === 'asc' ? 1 : -1;
-    return 0;
-  });
+  const list = getCurrentFilteredRegistroMembers(tipo);
 
   if (list.length === 0) {
     slot.innerHTML = `
@@ -3903,7 +3970,7 @@ function renderWiki(container) {
       <div>
         <h2 style="font-size:18px; margin:0; display:flex; align-items:center; gap:8px;">
           📖 Manuale d'Uso &amp; Wiki di GestioneTralci
-          <span class="badge effettivo" style="font-size:12px;">v2.9.0</span>
+          <span class="badge effettivo" style="font-size:12px;">v2.9.1</span>
         </h2>
         <div class="muted small">Guida operativa completa, registri canonici, fascicoli membri, famiglie e cloud sync</div>
       </div>
