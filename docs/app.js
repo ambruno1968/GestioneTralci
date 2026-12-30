@@ -593,7 +593,7 @@ function openTabsMenuModal() {
   ];
 
   const segreteriaTabs = [
-    { id: 'protocollo', icon: '🗂️', title: 'Protocollo & Documenti', desc: 'Registro separato: utenze, privacy, fatture, bar e archivio cartaceo', count: null },
+    { id: 'protocollo', icon: '🗂️', title: 'Archivio documenti', desc: 'Archivio separato: utenze, privacy, fatture, bar e archivio cartaceo', count: null },
     { id: 'impostazioni', icon: '⚙️', title: 'Impostazioni & Cloud', desc: 'Dati comunità, sincronizzazione Drive, backup JSON/CSV', count: null },
     { id: 'wiki', icon: '📖', title: 'Guida Utente & Manuale', desc: 'Manuale d\'uso canonico ed istruzioni operative', count: null }
   ];
@@ -614,7 +614,7 @@ function openTabsMenuModal() {
   dlg.innerHTML = `
     <div class="dialog-header">
       <h3 style="display:flex; align-items:center; gap:8px; margin:0;">
-        <span>📑</span> Menù a Schede del Gestionale
+        <span>☰</span> Menù
       </h3>
       <button class="close-btn" id="btn-close-tabs-menu" title="Chiudi menù">✕</button>
     </div>
@@ -1069,7 +1069,7 @@ function renderDashboard(container) {
       </div>
       <div class="spacer"></div>
       <a href="/api/print/register" target="_blank" class="btn">🖨️ Stampa Registro A4</a>
-      <a href="/api/export/csv" class="btn">📥 Esporta Excel (CSV)</a>
+      <a href="/api/export/excel?registro=tutti" class="btn success">📊 Esporta Excel (.xls)</a>
       <button class="btn primary" id="btn-quick-new-member">+ Nuovo Membro</button>
     </div>
 
@@ -1226,9 +1226,15 @@ function renderRegistro(container, tipo = 'tutti') {
         <div class="muted small" style="font-size:11.5px; margin-top:1px;">${escapeHtml(meta.subtitle)}</div>
       </div>
       <div class="spacer"></div>
-      <a href="${meta.printUrl}" target="_blank" class="btn small btn-print">🖨️ ${meta.printLabel}</a>
-      <a href="/api/export/excel?registro=${tipo}" class="btn small success">📊 Esporta Excel (.xls)</a>
-      <a href="/api/export/csv?registro=${tipo}" class="btn small">📥 Esporta CSV</a>
+      <div class="toolbar-menu" id="registro-actions-menu">
+        <button type="button" class="btn small toolbar-menu-trigger" id="btn-registro-actions-menu" aria-haspopup="menu" aria-expanded="false">
+          📤 Stampa / Esporta <span aria-hidden="true">▾</span>
+        </button>
+        <div class="toolbar-menu-dropdown" role="menu">
+          <a href="${meta.printUrl}" target="_blank" role="menuitem">🖨️ ${meta.printLabel}</a>
+          <a href="/api/export/excel?registro=${tipo}" role="menuitem">📊 Esporta Excel (.xls)</a>
+        </div>
+      </div>
       <button class="btn small primary" id="btn-add-reg-member">+ Nuovo Membro</button>
     </div>
 
@@ -1248,6 +1254,43 @@ function renderRegistro(container, tipo = 'tutti') {
   `;
 
   $('btn-add-reg-member')?.addEventListener('click', () => openMemberModal(null, tipo));
+
+  // Menù a tendina Stampa / Esporta
+  const actMenu = $('registro-actions-menu');
+  const actBtn = $('btn-registro-actions-menu');
+  if (actMenu && actBtn) {
+    actBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      const willOpen = !actMenu.classList.contains('open');
+      actMenu.classList.toggle('open', willOpen);
+      actBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+    actMenu.querySelectorAll('.toolbar-menu-dropdown a').forEach(a => {
+      a.addEventListener('click', () => {
+        actMenu.classList.remove('open');
+        actBtn.setAttribute('aria-expanded', 'false');
+      });
+    });
+    if (!window._regMenuOutsideBound) {
+      window._regMenuOutsideBound = true;
+      document.addEventListener('click', e => {
+        const m = $('registro-actions-menu');
+        const b = $('btn-registro-actions-menu');
+        if (m && !m.contains(e.target)) {
+          m.classList.remove('open');
+          b?.setAttribute('aria-expanded', 'false');
+        }
+      });
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+          const m = $('registro-actions-menu');
+          const b = $('btn-registro-actions-menu');
+          m?.classList.remove('open');
+          b?.setAttribute('aria-expanded', 'false');
+        }
+      });
+    }
+  }
 
   const searchInput = $('member-search');
   searchInput?.addEventListener('input', e => {
@@ -1418,20 +1461,20 @@ function updateRegistroTable(tipo = 'tutti') {
   });
 }
 
-// ---------------------------------------------------------------- VISTA: PROTOCOLLO & DOCUMENTI (MODULO SEPARATO)
+// ---------------------------------------------------------------- VISTA: ARCHIVIO DOCUMENTI (MODULO SEPARATO)
 function renderProtocollo(container) {
   container.innerHTML = `
     <div class="toolbar" style="margin-bottom:10px;">
-      <h2>🗂️ Protocollo &amp; Archivio Documenti</h2>
-      <span class="muted small" style="margin-left:6px;">(Modulo separato: database e allegati indipendenti dal registro membri)</span>
+      <h2>🗂️ Archivio documenti</h2>
+      <span class="muted small" style="margin-left:6px;">(Modulo separato: archivio e allegati indipendenti dal registro membri)</span>
       <div class="spacer"></div>
-      <a href="protocollo/index.html" target="_blank" class="btn small" title="Apri ProtocolloTralci in una scheda dedicata">↗️ Apri a schermo intero</a>
+      <a href="protocollo/index.html" target="_blank" class="btn small" title="Apri Archivio documenti in una scheda dedicata">↗️ Apri a schermo intero</a>
     </div>
     <div class="card" style="padding:0; overflow:hidden;">
       <iframe
         id="protocollo-frame"
         src="protocollo/index.html?embedded=1"
-        title="ProtocolloTralci - Registro Documenti"
+        title="Archivio documenti"
         style="width:100%; height:calc(100vh - 210px); min-height:620px; border:0; display:block; background:#fff;"
       ></iframe>
     </div>
@@ -2513,10 +2556,10 @@ function renderImpostazioni(container) {
           <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:16px; margin-bottom:20px;">
             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:16px; display:flex; flex-direction:column; justify-content:space-between;">
               <div>
-                <div style="font-weight:700; color:#0f172a; margin-bottom:4px; font-size:14px;">📊 Esportazione Excel (CSV)</div>
-                <div class="muted small" style="margin-bottom:14px;">Scarica l'elenco anagrafico di tutti i membri compatibile con Microsoft Excel, Calc o Google Fogli.</div>
+                <div style="font-weight:700; color:#0f172a; margin-bottom:4px; font-size:14px;">📊 Esportazione Excel (.xls)</div>
+                <div class="muted small" style="margin-bottom:14px;">Scarica l'elenco anagrafico dei membri in formato Excel (.xls) compatibile con Microsoft Excel, Calc o Google Fogli.</div>
               </div>
-              <a href="/api/export/csv" class="btn" style="text-align:center;">📥 Scarica Tabella Membri (CSV)</a>
+              <a href="/api/export/excel?registro=tutti" class="btn success" style="text-align:center;">📊 Scarica Tabella Membri (.xls)</a>
             </div>
 
             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:16px; display:flex; flex-direction:column; justify-content:space-between;">
@@ -3970,7 +4013,7 @@ function renderWiki(container) {
       <div>
         <h2 style="font-size:18px; margin:0; display:flex; align-items:center; gap:8px;">
           📖 Manuale d'Uso &amp; Wiki di GestioneTralci
-          <span class="badge effettivo" style="font-size:12px;">v2.9.1</span>
+          <span class="badge effettivo" style="font-size:12px;">v2.10.0</span>
         </h2>
         <div class="muted small">Guida operativa completa, registri canonici, fascicoli membri, famiglie e cloud sync</div>
       </div>

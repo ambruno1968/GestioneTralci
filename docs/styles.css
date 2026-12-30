@@ -1600,3 +1600,65 @@ th#th-sort-prot:hover {
   background: #16a34a;
   color: #ffffff;
 }
+
+/* ---------- Menù a tendina Stampa / Esporta nella toolbar ---------- */
+.toolbar-menu {
+  position: relative;
+  display: inline-block;
+}
+
+.toolbar-menu-trigger {
+  justify-content: center;
+  width: 100%;
+}
+
+.toolbar-menu-dropdown {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 245px;
+  background: #ffffff;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+  padding: 6px;
+  z-index: 60;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.toolbar-menu.open .toolbar-menu-dropdown {
+  display: flex;
+}
+
+.toolbar-menu-dropdown a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 7px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.toolbar-menu-dropdown a:hover {
+  background: #f0f9ff;
+  color: #0369a1;
+  text-decoration: none;
+}
+
+@media (max-width: 640px) {
+  .toolbar-menu {
+    width: 100%;
+  }
+  .toolbar-menu-dropdown {
+    left: 0;
+    right: 0;
+    min-width: 0;
+  }
+}

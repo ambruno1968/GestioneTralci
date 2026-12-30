@@ -204,9 +204,9 @@ function paperStatusBadges(d) {
   }
   const parts = [];
   if (d.protocolloSuCartaceo) {
-    parts.push('<span class="badge ok" title="Numero protocollo scritto sull\'originale cartaceo">✓ Prot. su carta</span>');
+    parts.push('<span class="badge ok" title="Numero di registrazione scritto sull\'originale cartaceo">✓ Num. su carta</span>');
   } else {
-    parts.push('<span class="badge warn" title="Manca il numero di protocollo sull\'originale cartaceo">⚠ Da numerare</span>');
+    parts.push('<span class="badge warn" title="Manca il numero di registrazione sull\'originale cartaceo">⚠ Da numerare</span>');
   }
   if (d.archiviatoSegreteria) {
     parts.push(`<span class="badge ok" title="Inserito in archivio segreteria${d.faldone ? ': ' + esc(d.faldone) : ''}">✓ In segreteria</span>`);
@@ -226,22 +226,21 @@ function viewRegistro() {
 
   return `
     <div class="toolbar">
-      <h2>📋 Registro Protocollo Documenti</h2>
+      <h2>📋 Archivio documenti</h2>
       <span class="spacer"></span>
-      <button type="button" class="btn" data-act="export-csv">⬇️ Esporta CSV</button>
-      <button type="button" class="btn primary" data-act="doc-new">➕ Nuovo documento / Protocollo</button>
+      <button type="button" class="btn primary" data-act="doc-new">➕ Nuovo documento</button>
     </div>
 
     <div class="stats">
       <div class="stat">
-        <div class="k">Documenti protocollati</div>
+        <div class="k">Documenti registrati</div>
         <div class="v">${yearDocs.length}</div>
         <div class="sub">${UI.anno ? `Anno ${UI.anno}` : 'Tutti gli anni'}</div>
       </div>
       <div class="stat">
         <div class="k">Da numerare su cartaceo</div>
         <div class="v ${daNumerare ? 'warn' : 'ok'}">${daNumerare}</div>
-        <div class="sub">${daNumerare ? 'Riportare il n. protocollo sul foglio' : 'Tutto allineato'}</div>
+        <div class="sub">${daNumerare ? 'Riportare il n. registrazione sul foglio' : 'Tutto allineato'}</div>
       </div>
       <div class="stat">
         <div class="k">Da inserire in segreteria</div>
@@ -257,7 +256,7 @@ function viewRegistro() {
 
     <div class="card">
       <div class="filters">
-        <input type="search" id="f-q" value="${esc(UI.q)}" placeholder="Cerca per protocollo, oggetto, fornitore, faldone…">
+        <input type="search" id="f-q" value="${esc(UI.q)}" placeholder="Cerca per numero registrazione, oggetto, fornitore, faldone…">
         <select id="f-anno">
           <option value="">Tutti gli anni</option>
           ${years.map(y => `<option value="${y}" ${String(y) === UI.anno ? 'selected' : ''}>Anno ${y}</option>`).join('')}
@@ -284,7 +283,7 @@ function viewRegistro() {
       <table class="tbl">
         <thead>
           <tr>
-            <th>Protocollo</th>
+            <th>Nr. Registrazione</th>
             <th>Data</th>
             <th>Tipo / Utenza</th>
             <th>Oggetto &amp; Mittente</th>
@@ -326,7 +325,7 @@ function viewRegistro() {
               <td>${paperStatusBadges(d)}</td>
               <td>
                 <div class="actions-cell">
-                  <button type="button" class="btn small" data-act="doc-label" data-id="${d.id}" title="Stampa etichetta protocollo per originale cartaceo">🏷️</button>
+                  <button type="button" class="btn small" data-act="doc-label" data-id="${d.id}" title="Stampa etichetta numero registrazione per originale cartaceo">🏷️</button>
                   <button type="button" class="btn small" data-act="doc-edit" data-id="${d.id}" title="Apri / Modifica">✏️</button>
                 </div>
               </td>
@@ -421,13 +420,13 @@ function viewSettings() {
     </div>
 
     <div class="card">
-      <h3 style="margin-top:0;">Configurazione Protocollo</h3>
+      <h3 style="margin-top:0;">Configurazione Registrazione</h3>
       <form id="settings-form" style="display:flex;flex-direction:column;gap:12px;">
         <div class="grid3">
           <label class="field">Nome ente / associazione
             <input name="ente" value="${esc(DB.settings.ente || '')}">
           </label>
-          <label class="field">Prefisso protocollo (opzionale)
+          <label class="field">Prefisso registrazione (opzionale)
             <input name="prefissoProtocollo" value="${esc(DB.settings.prefissoProtocollo || '')}" placeholder="es. CTN-">
           </label>
           <label class="field">Cifre progressivo
@@ -496,13 +495,13 @@ function openDocDialog(docId = null) {
   let pendingFiles = [];
 
   openDialog({
-    title: isNew ? `Nuovo protocollo — ${d.numeroProtocollo}` : `Protocollo ${d.numeroProtocollo}`,
+    title: isNew ? `Nuovo documento — ${d.numeroProtocollo}` : `Registrazione ${d.numeroProtocollo}`,
     body: `
       <div class="grid3">
-        <label class="field">Nr. Protocollo *
+        <label class="field">Nr. Registrazione *
           <input name="numeroProtocollo" value="${esc(d.numeroProtocollo)}" required>
         </label>
-        <label class="field">Data protocollo *
+        <label class="field">Data registrazione *
           <input type="date" name="dataProtocollo" value="${esc(d.dataProtocollo)}" required>
         </label>
         <label class="field">Direzione
@@ -563,7 +562,7 @@ function openDocDialog(docId = null) {
         <div id="dlg-paper-details" style="display:${d.haCartaceo ? 'flex' : 'none'};flex-direction:column;gap:8px;padding-left:24px;">
           <label class="check-row">
             <input type="checkbox" name="protocolloSuCartaceo" ${d.protocolloSuCartaceo ? 'checked' : ''}>
-            <span>Nr. protocollo <b>${esc(d.numeroProtocollo)}</b> riportato sull'originale cartaceo</span>
+            <span>Nr. registrazione <b>${esc(d.numeroProtocollo)}</b> riportato sull'originale cartaceo</span>
           </label>
           <label class="check-row">
             <input type="checkbox" name="archiviatoSegreteria" ${d.archiviatoSegreteria ? 'checked' : ''}>
@@ -595,7 +594,7 @@ function openDocDialog(docId = null) {
       ${isNew ? '' : `<button type="button" class="btn" data-act="doc-label" data-id="${d.id}">🏷️ Etichetta</button>`}
       <span class="spacer"></span>
       <button type="button" class="btn" data-close>Annulla</button>
-      <button type="submit" class="btn primary">💾 ${isNew ? 'Protocolla documento' : 'Salva modifiche'}</button>
+      <button type="submit" class="btn primary">💾 ${isNew ? 'Registra documento' : 'Salva modifiche'}</button>
     `,
     onSubmit: async (form) => {
       const fd = new FormData(form);
@@ -648,7 +647,7 @@ function openDocDialog(docId = null) {
 
       saveDb();
       closeDialog();
-      toast(isNew ? `Protocollato come ${record.numeroProtocollo}` : 'Documento aggiornato');
+      toast(isNew ? `Registrato con numero ${record.numeroProtocollo}` : 'Documento aggiornato');
       render();
     }
   });
@@ -772,7 +771,7 @@ function printProtocolLabel(docId) {
   if (!d) return;
   const html = `<!doctype html>
   <html lang="it"><head><meta charset="utf-8">
-  <title>Etichetta Protocollo ${esc(d.numeroProtocollo)}</title>
+  <title>Etichetta Registrazione ${esc(d.numeroProtocollo)}</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; margin: 24px; color: #0f172a; }
     .label {
@@ -787,7 +786,7 @@ function printProtocolLabel(docId) {
   <body>
     <div class="label">
       <div class="ente">${esc(DB.settings.ente || 'Come Tralci - Novara')}</div>
-      <div class="num">PROT. ${esc(d.numeroProtocollo)}</div>
+      <div class="num">REG. ${esc(d.numeroProtocollo)}</div>
       <div class="row"><b>Data:</b> ${dataIt(d.dataProtocollo)} · <b>${esc(d.direzione)}</b></div>
       <div class="row"><b>Tipo:</b> ${esc(d.tipo)}${d.tipoUtenza ? ` (${esc(d.tipoUtenza)})` : ''}</div>
       <div class="row"><b>Oggetto:</b> ${esc(d.oggetto)}</div>
@@ -811,7 +810,7 @@ function printProtocolLabel(docId) {
 function exportCsv() {
   const rows = getFilteredDocs();
   const cols = [
-    'Protocollo', 'Data Protocollo', 'Data Documento', 'Direzione', 'Tipo', 'Tipo Utenza',
+    'Nr. Registrazione', 'Data Registrazione', 'Data Documento', 'Direzione', 'Tipo', 'Tipo Utenza',
     'Mittente', 'Oggetto', 'Riferimento', 'Importo', 'Scadenza',
     'Ha Cartaceo', 'Prot. su Cartaceo', 'In Segreteria', 'Faldone', 'N. Allegati', 'Note'
   ];
@@ -833,7 +832,7 @@ function exportCsv() {
   const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `protocollo-tralci-${UI.anno || 'tutti'}.csv`;
+  a.download = `archivio-documenti-${UI.anno || 'tutti'}.csv`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   toast('CSV esportato');
@@ -843,7 +842,7 @@ function exportBackupJson() {
   const blob = new Blob([JSON.stringify(DB, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `protocollo-tralci-backup-${today()}.json`;
+  a.download = `archivio-documenti-backup-${today()}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   toast('Backup JSON scaricato');
@@ -873,7 +872,7 @@ document.addEventListener('click', async e => {
   else if (act === 'doc-delete') {
     const id = btn.dataset.id;
     const d = DB.documents.find(x => x.id === id);
-    if (!d || !confirm(`Eliminare definitivamente il protocollo ${d.numeroProtocollo}?`)) return;
+    if (!d || !confirm(`Eliminare definitivamente la registrazione ${d.numeroProtocollo}?`)) return;
     for (const a of (d.attachments || [])) await idbDeleteFile(a.id);
     DB.documents = DB.documents.filter(x => x.id !== id);
     saveDb();
