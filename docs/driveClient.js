@@ -1,6 +1,6 @@
 // driveClient.js - Modulo client-side Google Drive v3 per GestioneTralci PWA
-// Supporta sincronizzazione cloud bidirezionale, upload/download db.json,
-// rinnovo automatico token OAuth e archiviazione cache locale offline.
+// Gestisce autenticazione Google OAuth 2.0 persistente (solo dati sessione/configurazione app)
+// e sincronizzazione diretta Cloud-Only di db.json su Google Drive (nessun dato registro in locale).
 'use strict';
 
 const DRIVE_CONFIG_KEY = 'gestione_tralci_drive_config';
@@ -9,12 +9,36 @@ const DRIVE_TOKEN_KEY = 'gestione_tralci_drive_token';
 const LEGACY_DRIVE_TOKEN_KEYS = ['gestionale_tralci_drive_token', 'registro_chiesa_drive_token'];
 const DRIVE_TOKEN_EXPIRES_KEY = 'gestione_tralci_drive_token_exp';
 const DRIVE_EXPLICIT_LOGOUT_KEY = 'gestione_tralci_drive_explicit_logout';
-const DB_CACHE_KEY = 'gestione_tralci_db_cache';
-const LEGACY_DB_CACHE_KEYS = ['gestionale_tralci_db_cache', 'registro_chiesa_db_cache'];
 const DB_SYNC_TIME_KEY = 'gestione_tralci_db_synced_at';
 const LEGACY_DB_SYNC_TIME_KEYS = ['gestionale_tralci_db_synced_at', 'registro_chiesa_db_synced_at'];
 const DRIVE_USER_INFO_KEY = 'gestione_tralci_drive_userinfo';
 const LEGACY_DRIVE_USER_INFO_KEYS = ['gestionale_tralci_drive_userinfo', 'registro_chiesa_drive_userinfo'];
+
+// Chiavi legacy dei dati del registro/segreteria che NON devono restare memorizzate localmente
+const FORBIDDEN_LOCAL_DATA_KEYS = [
+  'gestione_tralci_db',
+  'gestionale_tralci_db',
+  'registro_chiesa_db',
+  'gestione_tralci_db_cache',
+  'gestionale_tralci_db_cache',
+  'registro_chiesa_db_cache',
+  'gestione_tralci_pending_sync',
+  'gestione_tralci_is_seed',
+  'protocollo_tralci_db_v1'
+];
+
+function purgeLocalBusinessData() {
+  try {
+    for (const k of FORBIDDEN_LOCAL_DATA_KEYS) {
+      localStorage.removeItem(k);
+    }
+  } catch (_) {}
+  try {
+    if (typeof indexedDB !== 'undefined') {
+      indexedDB.deleteDatabase('protocollo_tralci_attachments');
+    }
+  } catch (_) {}
+}
 
 const GOOGLE_DEFAULT_CLIENT_ID = '944725762658-ocihkj4r8b5usbitr35p32ai0agkubkb.apps.googleusercontent.com';
 const LEGACY_BROKEN_CLIENT_ID = '258159664417-nc6r2krvqu8fvutoa1p9j3b81agrugqs.apps.googleusercontent.com';
@@ -99,14 +123,17 @@ async function idbClearAuthSession() {
 class DriveClient {
   constructor() {
     this.config = this.loadConfig();
-    this.status = 'idle'; // 'idle' | 'syncing' | 'synced' | 'error' | 'offline'
+    this.status = 'idle'; // 'idle' | 'syncing' | 'synced' | 'error' | 'offline' | 'reauth_required'
     this.lastError = null;
     this.onStatusChange = null;
     this.userInfo = null;
     this.gisPromise = null;
     this.refreshTimer = null;
     this.refreshPromise = null;
+    this.cachedFolderId = null;
+    this.cachedFileId = null;
 
+    purgeLocalBusinessData();
     this.sessionReadyPromise = this.restoreSessionFromIndexedDB();
     this.setupLifecycleListeners();
     this.scheduleAutoRefresh();
@@ -412,14 +439,36 @@ class DriveClient {
     return null;
   }
 
+  hasActiveToken() {
+    const token = this.getToken();
+    return !!(token && token.trim().length > 10);
+  }
+
+  needsReauth() {
+    if (!this.isConnected()) return false;
+    return !this.hasActiveToken() && this.status === 'reauth_required';
+  }
+
+  async fetchWithTimeout(url, options = {}, timeoutMs = 20000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   notifyStatus() {
     const connected = this.isConnected();
+    const hasToken = this.hasActiveToken();
     if (typeof this.onStatusChange === 'function') {
       this.onStatusChange({
         status: this.status,
         lastError: this.lastError,
         lastSync: this.getLastSyncTime(),
-        hasToken: !!this.getToken(),
+        hasToken,
+        needsReauth: connected && !hasToken && this.status === 'reauth_required',
         userInfo: this.getUserInfo(),
         connected
       });
@@ -457,6 +506,9 @@ class DriveClient {
                 if (!localStorage.getItem(DRIVE_USER_INFO_KEY)) {
                   this.setUserInfo({ email: GOOGLE_DEFAULT_EMAIL, name: 'Segreteria Come Tralci' });
                 }
+                this.status = 'synced';
+                this.lastError = null;
+                this.notifyStatus();
                 return newAccessToken;
               }
             }
@@ -469,38 +521,48 @@ class DriveClient {
         await this.loadGis();
         const user = this.getUserInfo();
         const oauth2 = window.google?.accounts?.oauth2;
-        if (!oauth2) return null;
+        if (!oauth2) {
+          if (this.isConnected() && !this.hasActiveToken()) {
+            this.status = 'reauth_required';
+            this.lastError = 'Sessione Google scaduta: ricollega l\'account.';
+            this.notifyStatus();
+          }
+          return null;
+        }
 
         return await new Promise((resolve) => {
           let resolved = false;
-          const timeout = setTimeout(() => {
-            if (!resolved) {
-              resolved = true;
-              resolve(null);
+          const finish = (token) => {
+            if (resolved) return;
+            resolved = true;
+            clearTimeout(timeout);
+            if (!token && this.isConnected() && !this.hasActiveToken()) {
+              this.status = 'reauth_required';
+              this.lastError = 'Sessione Google scaduta: ricollega l\'account.';
+              this.notifyStatus();
             }
-          }, 8000);
+            resolve(token);
+          };
+          const timeout = setTimeout(() => finish(null), 8000);
 
           try {
             const client = oauth2.initTokenClient({
               client_id: clientId,
               scope: GOOGLE_SCOPES,
               callback: (resp) => {
-                if (resolved) return;
-                resolved = true;
-                clearTimeout(timeout);
                 if (resp && resp.access_token) {
                   const expiresIn = resp.expires_in ? Number(resp.expires_in) : 3600;
                   this.setToken(resp.access_token, expiresIn);
-                  resolve(resp.access_token);
+                  this.lastError = null;
+                  this.status = 'synced';
+                  this.notifyStatus();
+                  finish(resp.access_token);
                 } else {
-                  resolve(null);
+                  finish(null);
                 }
               },
               error_callback: () => {
-                if (resolved) return;
-                resolved = true;
-                clearTimeout(timeout);
-                resolve(null);
+                finish(null);
               }
             });
 
@@ -509,11 +571,7 @@ class DriveClient {
               hint: user?.email || GOOGLE_DEFAULT_EMAIL
             });
           } catch {
-            if (!resolved) {
-              resolved = true;
-              clearTimeout(timeout);
-              resolve(null);
-            }
+            finish(null);
           }
         });
       } finally {
@@ -530,29 +588,14 @@ class DriveClient {
   }
 
   getCachedDb() {
-    try {
-      let raw = localStorage.getItem(DB_CACHE_KEY);
-      if (!raw) {
-        for (const k of LEGACY_DB_CACHE_KEYS) {
-          raw = localStorage.getItem(k);
-          if (raw) break;
-        }
-      }
-      if (raw) return JSON.parse(raw);
-    } catch (e) {
-      console.warn('Errore lettura cache locale:', e);
-    }
+    // Nessun dato del registro viene memorizzato localmente
     return null;
   }
 
-  setCachedDb(dbObj, updateSyncTime = false) {
-    try {
-      localStorage.setItem(DB_CACHE_KEY, JSON.stringify(dbObj));
-      if (updateSyncTime) {
-        localStorage.setItem(DB_SYNC_TIME_KEY, new Date().toISOString());
-      }
-    } catch (e) {
-      console.error('Errore salvataggio cache locale:', e);
+  setCachedDb(_dbObj, updateSyncTime = false) {
+    // Solo il timestamp tecnico di sincronizzazione può essere salvato localmente
+    if (updateSyncTime) {
+      this.markSyncedNow();
     }
   }
 
@@ -594,15 +637,16 @@ class DriveClient {
     }
 
     if (!token) {
-      this.status = 'idle';
+      this.status = this.isConnected() ? 'reauth_required' : 'idle';
+      this.lastError = this.isConnected() ? 'Sessione Google scaduta: ricollega l\'account.' : null;
       this.notifyStatus();
-      return { success: false, reason: 'no_token', db: this.getCachedDb() };
+      return { success: false, reason: 'no_token', needsReauth: this.isConnected(), db: null };
     }
 
     if (!navigator.onLine) {
       this.status = 'offline';
       this.notifyStatus();
-      return { success: false, reason: 'offline', db: this.getCachedDb() };
+      return { success: false, reason: 'offline', db: null };
     }
 
     this.status = 'syncing';
@@ -612,36 +656,41 @@ class DriveClient {
     try {
       this.fetchUserInfo();
 
-      // 1. Trova la cartella 'Gestione Tralci' (o fallback 'Gestionale Tralci' / 'Registro Chiesa')
-      const safeFolderName = this.config.folderName.replace(/'/g, "\\'");
-      const folderQuery = `(name = '${safeFolderName}' or name = 'Gestionale Tralci' or name = 'Registro Chiesa') and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
-      let folderRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(folderQuery)}&fields=files(id,name)&pageSize=5&_t=${Date.now()}`,
-        { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
-      );
+      // 1. Usa folderId in memoria o cerca la cartella su Drive
+      let folderId = this.cachedFolderId;
+      if (!folderId) {
+        const safeFolderName = this.config.folderName.replace(/'/g, "\\'");
+        const folderQuery = `(name = '${safeFolderName}' or name = 'Gestionale Tralci' or name = 'Registro Chiesa') and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+        const folderRes = await this.fetchWithTimeout(
+          `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(folderQuery)}&fields=files(id,name)&pageSize=5&_t=${Date.now()}`,
+          { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
+        );
 
-      if (folderRes.status === 401 && !retried) {
-        this.invalidateExpiredAccessToken();
-        const refreshed = await this.refreshAccessToken();
-        if (refreshed) return this.downloadDb(true);
-        throw new Error('Token scaduto. Effettua nuovamente l\'accesso.');
-      }
+        if (folderRes.status === 401 && !retried) {
+          this.invalidateExpiredAccessToken();
+          const refreshed = await this.refreshAccessToken();
+          if (refreshed) return this.downloadDb(true);
+          throw new Error('Token scaduto. Effettua nuovamente l\'accesso.');
+        }
 
-      if (!folderRes.ok) {
-        throw new Error(await this.parseDriveError(folderRes, 'Errore Drive'));
-      }
+        if (!folderRes.ok) {
+          throw new Error(await this.parseDriveError(folderRes, 'Errore Drive'));
+        }
 
-      const folderData = await folderRes.json();
-      const folder = folderData.files && folderData.files[0];
-      if (!folder) {
-        this.status = 'idle';
-        this.notifyStatus();
-        return { success: false, reason: 'not_found', db: this.getCachedDb() };
+        const folderData = await folderRes.json();
+        const folder = folderData.files && folderData.files[0];
+        if (!folder) {
+          this.status = 'idle';
+          this.notifyStatus();
+          return { success: false, reason: 'not_found', db: null };
+        }
+        folderId = folder.id;
+        this.cachedFolderId = folderId;
       }
 
       // 2. Trova il file db.json nella cartella
-      const fileQuery = `'${folder.id}' in parents and name = '${this.config.fileName}' and trashed = false`;
-      const fileRes = await fetch(
+      const fileQuery = `'${folderId}' in parents and name = '${this.config.fileName}' and trashed = false`;
+      const fileRes = await this.fetchWithTimeout(
         `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fileQuery)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=5&_t=${Date.now()}`,
         { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
       );
@@ -652,6 +701,12 @@ class DriveClient {
         if (refreshed) return this.downloadDb(true);
       }
 
+      if (fileRes.status === 404 && this.cachedFolderId) {
+        this.cachedFolderId = null;
+        this.cachedFileId = null;
+        if (!retried) return this.downloadDb(true);
+      }
+
       if (!fileRes.ok) {
         throw new Error(await this.parseDriveError(fileRes, 'Errore ricerca db.json'));
       }
@@ -659,13 +714,15 @@ class DriveClient {
       const fileData = await fileRes.json();
       const file = fileData.files && fileData.files[0];
       if (!file) {
+        this.cachedFileId = null;
         this.status = 'idle';
         this.notifyStatus();
-        return { success: false, reason: 'not_found', db: this.getCachedDb() };
+        return { success: false, reason: 'not_found', db: null };
       }
+      this.cachedFileId = file.id;
 
       // 3. Scarica il contenuto JSON
-      const downloadRes = await fetch(
+      const downloadRes = await this.fetchWithTimeout(
         `https://www.googleapis.com/drive/v3/files/${file.id}?alt=media&_t=${Date.now()}`,
         { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
       );
@@ -676,21 +733,27 @@ class DriveClient {
         if (refreshed) return this.downloadDb(true);
       }
 
+      if (downloadRes.status === 404) {
+        this.cachedFileId = null;
+        if (!retried) return this.downloadDb(true);
+      }
+
       if (!downloadRes.ok) {
         throw new Error(await this.parseDriveError(downloadRes, 'Errore download db.json'));
       }
 
       const remoteDb = await downloadRes.json();
-      this.setCachedDb(remoteDb, true);
+      this.markSyncedNow();
       this.status = 'synced';
+      this.lastError = null;
       this.notifyStatus();
       return { success: true, db: remoteDb, fileId: file.id, modifiedTime: file.modifiedTime || null };
     } catch (err) {
       console.error('Errore sincronizzazione Google Drive:', err);
       this.status = 'error';
-      this.lastError = err.message || 'Errore di connessione';
+      this.lastError = err.name === 'AbortError' ? 'Timeout connessione Google Drive' : (err.message || 'Errore di connessione');
       this.notifyStatus();
-      return { success: false, reason: 'error', error: err.message, db: this.getCachedDb() };
+      return { success: false, reason: 'error', error: this.lastError, db: null };
     }
   }
 
@@ -708,88 +771,105 @@ class DriveClient {
     }
 
     if (!token) {
-      return { success: false, reason: 'no_token', localOnly: true };
+      this.status = this.isConnected() ? 'reauth_required' : 'idle';
+      this.lastError = this.isConnected() ? 'Sessione Google scaduta: ricollega l\'account.' : 'Google Drive non collegato.';
+      this.notifyStatus();
+      return { success: false, reason: 'no_token', needsReauth: this.isConnected(), error: this.lastError };
     }
 
     if (!navigator.onLine) {
       this.status = 'offline';
+      this.lastError = 'Connessione Internet assente: impossibile salvare su Google Drive.';
       this.notifyStatus();
-      return { success: false, reason: 'offline', localOnly: true };
+      return { success: false, reason: 'offline', error: this.lastError };
     }
 
     this.status = 'syncing';
     this.notifyStatus();
 
     try {
-      // 1. Trova o crea la cartella 'Gestione Tralci' (o fallback 'Gestionale Tralci' / 'Registro Chiesa')
-      const safeUploadFolderName = this.config.folderName.replace(/'/g, "\\'");
-      const uploadFolderQuery = `(name = '${safeUploadFolderName}' or name = 'Gestionale Tralci' or name = 'Registro Chiesa') and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
-      let folderRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(uploadFolderQuery)}&fields=files(id,name)&pageSize=5&_t=${Date.now()}`,
-        { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
-      );
-
-      if (folderRes.status === 401 && !retried) {
-        this.invalidateExpiredAccessToken();
-        const refreshed = await this.refreshAccessToken();
-        if (refreshed) return this.uploadDb(dbObj, true);
-        throw new Error('Token scaduto. Effettua nuovamente l\'accesso.');
-      }
-
-      if (!folderRes.ok) {
-        throw new Error(await this.parseDriveError(folderRes, 'Errore ricerca cartella Drive'));
-      }
-
-      let folderData = await folderRes.json();
-      let folderId = folderData.files && folderData.files[0]?.id;
-
+      // 1. Usa folderId in memoria o trova/crea la cartella
+      let folderId = this.cachedFolderId;
       if (!folderId) {
-        // Crea la cartella se non esiste
-        const createFolderRes = await fetch('https://www.googleapis.com/drive/v3/files', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            name: this.config.folderName,
-            mimeType: 'application/vnd.google-apps.folder'
-          })
-        });
-        if (!createFolderRes.ok) {
-          throw new Error(await this.parseDriveError(createFolderRes, 'Errore creazione cartella Drive'));
+        const safeUploadFolderName = this.config.folderName.replace(/'/g, "\\'");
+        const uploadFolderQuery = `(name = '${safeUploadFolderName}' or name = 'Gestionale Tralci' or name = 'Registro Chiesa') and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+        const folderRes = await this.fetchWithTimeout(
+          `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(uploadFolderQuery)}&fields=files(id,name)&pageSize=5&_t=${Date.now()}`,
+          { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
+        );
+
+        if (folderRes.status === 401 && !retried) {
+          this.invalidateExpiredAccessToken();
+          const refreshed = await this.refreshAccessToken();
+          if (refreshed) return this.uploadDb(dbObj, true);
+          throw new Error('Token scaduto. Effettua nuovamente l\'accesso.');
         }
-        const createdFolder = await createFolderRes.json();
-        folderId = createdFolder.id;
+
+        if (!folderRes.ok) {
+          throw new Error(await this.parseDriveError(folderRes, 'Errore ricerca cartella Drive'));
+        }
+
+        const folderData = await folderRes.json();
+        folderId = folderData.files && folderData.files[0]?.id;
+
+        if (!folderId) {
+          const createFolderRes = await this.fetchWithTimeout('https://www.googleapis.com/drive/v3/files', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              name: this.config.folderName,
+              mimeType: 'application/vnd.google-apps.folder'
+            })
+          });
+          if (!createFolderRes.ok) {
+            throw new Error(await this.parseDriveError(createFolderRes, 'Errore creazione cartella Drive'));
+          }
+          const createdFolder = await createFolderRes.json();
+          folderId = createdFolder.id;
+        }
+        this.cachedFolderId = folderId;
       }
 
-      // 2. Cerca se db.json esiste già nella cartella
-      const fileQuery = `'${folderId}' in parents and name = '${this.config.fileName}' and trashed = false`;
-      const fileRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fileQuery)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=5&_t=${Date.now()}`,
-        { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
-      );
+      // 2. Usa fileId in memoria o cerca se db.json esiste già nella cartella
+      let existingFileId = this.cachedFileId;
+      if (!existingFileId) {
+        const fileQuery = `'${folderId}' in parents and name = '${this.config.fileName}' and trashed = false`;
+        const fileRes = await this.fetchWithTimeout(
+          `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fileQuery)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=5&_t=${Date.now()}`,
+          { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' }
+        );
 
-      if (fileRes.status === 401 && !retried) {
-        this.invalidateExpiredAccessToken();
-        const refreshed = await this.refreshAccessToken();
-        if (refreshed) return this.uploadDb(dbObj, true);
-        throw new Error('Token scaduto.');
+        if (fileRes.status === 401 && !retried) {
+          this.invalidateExpiredAccessToken();
+          const refreshed = await this.refreshAccessToken();
+          if (refreshed) return this.uploadDb(dbObj, true);
+          throw new Error('Token scaduto.');
+        }
+
+        if (fileRes.status === 404) {
+          this.cachedFolderId = null;
+          this.cachedFileId = null;
+          if (!retried) return this.uploadDb(dbObj, true);
+        }
+
+        if (!fileRes.ok) {
+          throw new Error(await this.parseDriveError(fileRes, 'Errore ricerca db.json'));
+        }
+
+        const fileData = await fileRes.json();
+        existingFileId = fileData.files && fileData.files[0]?.id || null;
+        this.cachedFileId = existingFileId;
       }
-
-      if (!fileRes.ok) {
-        throw new Error(await this.parseDriveError(fileRes, 'Errore ricerca db.json'));
-      }
-
-      const fileData = await fileRes.json();
-      const existingFile = fileData.files && fileData.files[0];
 
       const jsonStr = JSON.stringify(dbObj, null, 2);
 
       let res;
-      if (existingFile) {
-        const uploadUrl = `https://www.googleapis.com/upload/drive/v3/files/${existingFile.id}?uploadType=media&fields=id,name,modifiedTime`;
-        res = await fetch(uploadUrl, {
+      if (existingFileId) {
+        const uploadUrl = `https://www.googleapis.com/upload/drive/v3/files/${existingFileId}?uploadType=media&fields=id,name,modifiedTime`;
+        res = await this.fetchWithTimeout(uploadUrl, {
           method: 'POST',
           cache: 'no-store',
           headers: {
@@ -818,7 +898,7 @@ class DriveClient {
           jsonStr +
           closeDelim;
 
-        res = await fetch(uploadUrl, {
+        res = await this.fetchWithTimeout(uploadUrl, {
           method: 'POST',
           cache: 'no-store',
           headers: {
@@ -835,21 +915,31 @@ class DriveClient {
         if (refreshed) return this.uploadDb(dbObj, true);
       }
 
+      if (res.status === 404 && existingFileId) {
+        this.cachedFileId = null;
+        if (!retried) return this.uploadDb(dbObj, true);
+      }
+
       if (!res.ok) {
         throw new Error(await this.parseDriveError(res, 'Errore upload db.json'));
+      }
+
+      const savedMeta = await res.json().catch(() => ({}));
+      if (savedMeta && savedMeta.id) {
+        this.cachedFileId = savedMeta.id;
       }
 
       this.markSyncedNow();
       this.status = 'synced';
       this.lastError = null;
       this.notifyStatus();
-      return { success: true };
+      return { success: true, fileId: savedMeta?.id || existingFileId, modifiedTime: savedMeta?.modifiedTime || null };
     } catch (err) {
       console.error('Errore salvataggio Google Drive:', err);
       this.status = 'error';
-      this.lastError = err.message;
+      this.lastError = err.name === 'AbortError' ? 'Timeout salvataggio su Google Drive' : err.message;
       this.notifyStatus();
-      return { success: false, reason: 'error', error: err.message, localOnly: true };
+      return { success: false, reason: 'error', error: this.lastError };
     }
   }
 
@@ -866,9 +956,12 @@ class DriveClient {
     for (const k of LEGACY_DRIVE_USER_INFO_KEYS) localStorage.removeItem(k);
     this.config.refreshToken = '';
     this.saveConfig(this.config);
+    this.cachedFolderId = null;
+    this.cachedFileId = null;
     this.userInfo = null;
     this.lastError = null;
     this.status = 'idle';
+    purgeLocalBusinessData();
     idbClearAuthSession().catch(() => {});
     this.notifyStatus();
   }

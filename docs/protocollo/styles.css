@@ -536,3 +536,60 @@ body.embedded .container {
 body.embedded .app-footer {
   display: none;
 }
+
+/* ---------- Finestrella Drag & Drop Allegati ---------- */
+.field-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #334155;
+  margin-bottom: 6px;
+}
+
+.file-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 14px 16px;
+  border: 2px dashed #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+
+.file-dropzone:hover,
+.file-dropzone:focus-visible {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  outline: none;
+}
+
+.file-dropzone.dragover {
+  border-color: var(--brand);
+  background: #d9f0f2;
+  transform: scale(1.01);
+}
+
+.file-dropzone-icon {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.file-dropzone-text {
+  font-size: 13px;
+  color: #334155;
+}
+
+.file-dropzone-link {
+  color: var(--brand);
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.file-dropzone-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+}

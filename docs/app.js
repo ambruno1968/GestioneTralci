@@ -278,13 +278,26 @@ function renderCloudStatus() {
   if (!slot) return;
   const s = state.cloudStatus;
   let pillHtml = '';
-  if (s && s.connected) {
+  let clickAction = 'settings';
+
+  if (s && s.lastSyncStatus === 'syncing') {
+    pillHtml = `<span class="cloud-pill" style="background:#0369a1; border-color:#38bdf8; color:#fff;" title="Sincronizzazione con Google Drive in corso…">🔄 Sincronizzazione…</span>`;
+  } else if (s && s.lastSyncStatus === 'offline') {
+    pillHtml = `<span class="cloud-pill" style="background:#475569; border-color:#94a3b8; color:#fff;" title="Connessione Internet assente: i dati non vengono memorizzati in locale">📴 Offline</span>`;
+  } else if (s && s.needsReauth) {
+    clickAction = 'reauth';
+    pillHtml = `<span class="cloud-pill" style="background:#d97706; border-color:#fcd34d; color:#fff; cursor:pointer;" title="${escapeHtml(s.lastError || 'Sessione Google scaduta: clicca per ricollegare Google Drive')}">⚠️ Ricollega Drive</span>`;
+  } else if (s && s.lastSyncStatus === 'error' && s.connected) {
+    const errTxt = s.lastError ? `: ${escapeHtml(s.lastError)}` : '';
+    pillHtml = `<span class="cloud-pill" style="background:#b91c1c; border-color:#fca5a5; color:#fff;" title="Errore Google Drive${errTxt}">⚠️ Errore Drive</span>`;
+  } else if (s && s.connected) {
     const email = s.accountEmail ? ` (${escapeHtml(s.accountEmail)})` : '';
-    pillHtml = `<span class="cloud-pill connected" title="Google Drive Connesso${email} - Cartella: ${escapeHtml(s.folderName || 'Registro Chiesa')}">☁️ Drive Connesso</span>`;
+    pillHtml = `<span class="cloud-pill connected" title="Google Drive Connesso${email} - Cartella: ${escapeHtml(s.folderName || 'Gestione Tralci')} (solo cloud)">☁️ Drive Connesso</span>`;
   } else if (s && (s.configured || s.hasCredentials)) {
-    pillHtml = `<span class="cloud-pill" title="Google Drive configurato ma non connesso">☁️ Disconnesso</span>`;
+    clickAction = 'reauth';
+    pillHtml = `<span class="cloud-pill" style="cursor:pointer;" title="Google Drive non connesso: clicca per accedere (nessun dato viene salvato in locale)">☁️ Accedi a Drive</span>`;
   } else {
-    pillHtml = `<span class="cloud-pill" title="Archivio locale attivo">💾 Locale</span>`;
+    pillHtml = `<span class="cloud-pill" title="Configura Google Drive nelle Impostazioni">☁️ Non connesso</span>`;
   }
 
   slot.innerHTML = `
@@ -295,7 +308,11 @@ function renderCloudStatus() {
   `;
 
   slot.querySelector('.cloud-pill')?.addEventListener('click', () => {
-    location.hash = '#impostazioni';
+    if (clickAction === 'reauth' && window.PwaGoogle && typeof window.PwaGoogle.signIn === 'function') {
+      window.PwaGoogle.signIn();
+    } else {
+      location.hash = '#impostazioni';
+    }
   });
 
   $('btn-app-quit')?.addEventListener('click', handleAppQuit);
@@ -359,7 +376,7 @@ function initNavigation() {
     });
   });
 
-  const links = document.querySelectorAll('.tabs a');
+  const links = document.querySelectorAll('#side-tabs-drawer a[data-tab], .tabs a');
   links.forEach(a => {
     a.addEventListener('click', e => {
       e.preventDefault();
@@ -367,8 +384,25 @@ function initNavigation() {
       if (window.Android && typeof window.Android.vibrate === 'function') {
         window.Android.vibrate(18);
       }
+      closeSideDrawer();
       location.hash = `#${tab}`;
     });
+  });
+
+  // Menù laterale a tre linee (drawer)
+  $('btn-side-menu-toggle')?.addEventListener('click', () => {
+    if (window.Android && typeof window.Android.vibrate === 'function') {
+      window.Android.vibrate(18);
+    }
+    toggleSideDrawer();
+  });
+  $('btn-close-side-drawer')?.addEventListener('click', closeSideDrawer);
+  $('side-drawer-backdrop')?.addEventListener('click', closeSideDrawer);
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && $('side-tabs-drawer')?.classList.contains('open')) {
+      closeSideDrawer();
+    }
   });
 
   // Navigazione mobile bottom bar
@@ -379,13 +413,19 @@ function initNavigation() {
       if (window.Android && typeof window.Android.vibrate === 'function') {
         window.Android.vibrate(20);
       }
+      closeSideDrawer();
       location.hash = `#${target}`;
     });
   });
 
-  // Pulsanti per aprire il Menù a Schede completo
-  $('btn-open-tabs-menu')?.addEventListener('click', openTabsMenuModal);
-  $('btn-bottom-all-tabs')?.addEventListener('click', openTabsMenuModal);
+  // Pulsanti per aprire il Menù a Schede (ora apre il menù laterale)
+  $('btn-open-tabs-menu')?.addEventListener('click', openSideDrawer);
+  $('btn-bottom-all-tabs')?.addEventListener('click', () => {
+    if (window.Android && typeof window.Android.vibrate === 'function') {
+      window.Android.vibrate(18);
+    }
+    toggleSideDrawer();
+  });
 
   window.addEventListener('hashchange', () => {
     const hash = (location.hash || '#tutti').replace('#', '');
@@ -458,6 +498,42 @@ function getMacroForTab(tab) {
   return SEGRETERIA_TABS.includes(tab) ? 'segreteria' : 'registro';
 }
 
+function openSideDrawer() {
+  const drawer = $('side-tabs-drawer');
+  const backdrop = $('side-drawer-backdrop');
+  const toggleBtn = $('btn-side-menu-toggle');
+  if (!drawer || !backdrop) return;
+  drawer.classList.add('open');
+  backdrop.classList.add('open');
+  drawer.setAttribute('aria-hidden', 'false');
+  backdrop.setAttribute('aria-hidden', 'false');
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'true');
+  document.body.classList.add('drawer-open');
+}
+
+function closeSideDrawer() {
+  const drawer = $('side-tabs-drawer');
+  const backdrop = $('side-drawer-backdrop');
+  const toggleBtn = $('btn-side-menu-toggle');
+  if (!drawer || !backdrop) return;
+  drawer.classList.remove('open');
+  backdrop.classList.remove('open');
+  drawer.setAttribute('aria-hidden', 'true');
+  backdrop.setAttribute('aria-hidden', 'true');
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'false');
+  document.body.classList.remove('drawer-open');
+}
+
+function toggleSideDrawer() {
+  const drawer = $('side-tabs-drawer');
+  if (!drawer) return;
+  if (drawer.classList.contains('open')) {
+    closeSideDrawer();
+  } else {
+    openSideDrawer();
+  }
+}
+
 function setTab(tab) {
   if (!tab || tab === 'dashboard' || tab === 'schedario' || tab === 'membri') {
     tab = 'tutti';
@@ -469,10 +545,12 @@ function setTab(tab) {
     btn.classList.toggle('active', btn.getAttribute('data-macro') === activeMacro);
   });
 
-  document.querySelectorAll('.tabs a').forEach(a => {
+  document.querySelectorAll('#side-tabs-drawer a[data-tab], .tabs a').forEach(a => {
     const tabName = a.getAttribute('data-tab');
-    const group = a.getAttribute('data-macro-group') || getMacroForTab(tabName);
-    a.classList.toggle('macro-hidden', group !== activeMacro);
+    if (a.closest('.tabs')) {
+      const group = a.getAttribute('data-macro-group') || getMacroForTab(tabName);
+      a.classList.toggle('macro-hidden', group !== activeMacro);
+    }
     a.classList.toggle('active', tabName === tab);
   });
 
@@ -3825,7 +3903,7 @@ function renderWiki(container) {
       <div>
         <h2 style="font-size:18px; margin:0; display:flex; align-items:center; gap:8px;">
           📖 Manuale d'Uso &amp; Wiki di GestioneTralci
-          <span class="badge effettivo" style="font-size:12px;">v2.8.0</span>
+          <span class="badge effettivo" style="font-size:12px;">v2.9.0</span>
         </h2>
         <div class="muted small">Guida operativa completa, registri canonici, fascicoli membri, famiglie e cloud sync</div>
       </div>
@@ -4123,12 +4201,14 @@ async function syncFromCloudAndRefresh(silent = true) {
     if (res && res.updated) {
       await loadAllData();
       toast('🔄 Dati aggiornati da Google Drive');
-    } else if (res && res.ok) {
-      // Aggiorna stato badge Drive in header dopo il check iniziale
+    } else if (res && (res.ok || res.needsReauth)) {
       try {
         state.cloudStatus = await api('/api/cloud/status');
         renderCloudStatus();
       } catch (_) {}
+      if (res.needsReauth && !silent) {
+        toast('Sessione Google scaduta: clicca su "Ricollega Drive" per continuare.', 'err');
+      }
     }
   } catch (err) {
     if (!silent) toast('Errore sincronizzazione Drive: ' + err.message, 'err');
@@ -4137,6 +4217,30 @@ async function syncFromCloudAndRefresh(silent = true) {
 
 window.addEventListener('DOMContentLoaded', async () => {
   initNavigation();
+
+  if (window.driveClient) {
+    window.driveClient.onStatusChange = (info) => {
+      state.cloudStatus = {
+        ...(state.cloudStatus || {}),
+        connected: !!info.connected,
+        hasToken: !!info.hasToken,
+        needsReauth: !!info.needsReauth,
+        configured: !!(window.driveClient.config && window.driveClient.config.clientId),
+        hasCredentials: !!(window.driveClient.config && window.driveClient.config.clientId),
+        accountEmail: info.connected && info.userInfo ? info.userInfo.email : null,
+        accountName: info.connected && info.userInfo ? info.userInfo.name : null,
+        folderName: window.driveClient.config?.folderName || 'Gestione Tralci',
+        lastSync: info.lastSync || null,
+        lastSyncStatus: info.status || 'idle',
+        lastError: info.lastError || null
+      };
+      renderCloudStatus();
+    };
+    if (window.driveClient.sessionReadyPromise) {
+      try { await window.driveClient.sessionReadyPromise; } catch (_) {}
+    }
+  }
+
   await loadAllData();
   syncFromCloudAndRefresh(true);
 
@@ -4147,6 +4251,15 @@ window.addEventListener('DOMContentLoaded', async () => {
       syncFromCloudAndRefresh(true);
     }
   });
+
+  // Controllo periodico (ogni 5 min) per rinnovare il token prima della scadenza
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && window.driveClient && window.driveClient.isConnected()) {
+      if (typeof window.driveClient.isTokenExpiringSoon === 'function' && window.driveClient.isTokenExpiringSoon(10 * 60 * 1000)) {
+        window.driveClient.silentRefreshToken().catch(() => {});
+      }
+    }
+  }, 5 * 60 * 1000);
 
   document.querySelector('.brand-logo')?.addEventListener('click', (e) => {
     e.preventDefault();

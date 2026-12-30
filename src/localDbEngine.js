@@ -1,13 +1,28 @@
-// localDbEngine.js - Motore database locale autonomo per GestioneTralci PWA
-// Replica integralmente tutte le API REST di gestione anagrafica, registri e famiglie
-// garantendo funzionamento 100% offline-first nel browser e sincronizzazione Google Drive.
+// localDbEngine.js - Motore database cloud-only per GestioneTralci PWA
+// I dati del registro NON vengono mai memorizzati localmente: vivono solo in RAM
+// e vengono letti/salvati direttamente su Google Drive (unica fonte di verità).
 'use strict';
 
 (function () {
-  const DB_STORAGE_KEY = 'gestione_tralci_db';
-  const LEGACY_DB_STORAGE_KEYS = ['gestionale_tralci_db', 'registro_chiesa_db'];
-  const DB_PENDING_SYNC_KEY = 'gestione_tralci_pending_sync';
-  const DB_IS_SEED_KEY = 'gestione_tralci_is_seed';
+  const LEGACY_KEYS_TO_PURGE = [
+    'gestione_tralci_db',
+    'gestionale_tralci_db',
+    'registro_chiesa_db',
+    'gestione_tralci_db_cache',
+    'gestionale_tralci_db_cache',
+    'registro_chiesa_db_cache',
+    'gestione_tralci_pending_sync',
+    'gestione_tralci_is_seed',
+    'protocollo_tralci_db_v1'
+  ];
+
+  function purgeLocalDbData() {
+    try {
+      for (const k of LEGACY_KEYS_TO_PURGE) {
+        localStorage.removeItem(k);
+      }
+    } catch (_) {}
+  }
 
   let db = {
     members: [],
@@ -46,57 +61,27 @@
     if (initPromise) return initPromise;
 
     initPromise = (async () => {
-      // 1. Prova da storage interno nativo Android (se presente)
-      if (window.Android && typeof window.Android.readLocalDb === 'function') {
-        try {
-          const rawAndroid = window.Android.readLocalDb();
-          if (rawAndroid && rawAndroid.trim().length > 10) {
-            db = JSON.parse(rawAndroid);
-            ensureDbDefaults();
-            initialized = true;
-            return db;
-          }
-        } catch (e) {
-          console.warn('[LocalDB] Errore lettura da Android storage:', e);
-        }
+      // Garantisce che nessun dato del registro sia presente in locale
+      purgeLocalDbData();
+
+      if (window.driveClient && window.driveClient.sessionReadyPromise) {
+        try { await window.driveClient.sessionReadyPromise; } catch (_) {}
       }
 
-      // 2. Prova da localStorage (chiave principale GestioneTralci o migrazione da gestionale_tralci / registro_chiesa)
-      try {
-        let rawLocal = localStorage.getItem(DB_STORAGE_KEY);
-        if (!rawLocal) {
-          for (const legacyKey of LEGACY_DB_STORAGE_KEYS) {
-            rawLocal = localStorage.getItem(legacyKey);
-            if (rawLocal) {
-              localStorage.setItem(DB_STORAGE_KEY, rawLocal);
-              break;
+      // Carica direttamente da Google Drive se collegato e online
+      if (window.driveClient && window.driveClient.isConnected() && navigator.onLine) {
+        try {
+          const res = await window.driveClient.downloadDb();
+          if (res && res.success && res.db) {
+            db = res.db;
+            ensureDbDefaults();
+            if (!db.lastModified && res.modifiedTime) {
+              db.lastModified = res.modifiedTime;
             }
           }
+        } catch (e) {
+          console.warn('[CloudDB] Errore lettura iniziale da Google Drive:', e);
         }
-        if (rawLocal) {
-          db = JSON.parse(rawLocal);
-          ensureDbDefaults();
-          initialized = true;
-          return db;
-        }
-      } catch (e) {
-        console.warn('[LocalDB] Errore lettura da localStorage:', e);
-      }
-
-      // 3. Carica seed default-db.json da assets
-      try {
-        const res = await fetch('default-db.json');
-        if (res.ok) {
-          const seedData = await res.json();
-          db = seedData;
-          ensureDbDefaults();
-          try { localStorage.setItem(DB_IS_SEED_KEY, 'true'); } catch (_) {}
-          saveDb(true);
-          initialized = true;
-          return db;
-        }
-      } catch (e) {
-        console.warn('[LocalDB] Impossibile caricare default-db.json:', e);
       }
 
       ensureDbDefaults();
@@ -124,49 +109,42 @@
     }
   }
 
-  let uploadDebounceTimer = null;
+  let uploadQueue = Promise.resolve();
   let syncPromise = null;
+
+  function queueCloudUpload() {
+    if (!window.driveClient) {
+      return Promise.resolve({ success: false, reason: 'no_drive_client' });
+    }
+    const snapshot = JSON.parse(JSON.stringify(db));
+    uploadQueue = uploadQueue
+      .catch(() => {})
+      .then(async () => {
+        const res = await window.driveClient.uploadDb(snapshot);
+        if (res && res.success && res.modifiedTime) {
+          db.lastModified = res.modifiedTime;
+        }
+        if (!res || !res.success) {
+          console.warn('[CloudDB] Salvataggio su Google Drive non riuscito:', res?.error || res?.reason);
+        }
+        return res;
+      });
+    return uploadQueue;
+  }
 
   function saveDb(skipCloud = false) {
     ensureDbDefaults();
     if (!skipCloud) {
       db.lastModified = new Date().toISOString();
-      try {
-        localStorage.removeItem(DB_IS_SEED_KEY);
-        localStorage.setItem(DB_PENDING_SYNC_KEY, 'true');
-      } catch (_) {}
     }
-    const jsonStr = JSON.stringify(db, null, 2);
-
-    try {
-      localStorage.setItem(DB_STORAGE_KEY, jsonStr);
-    } catch (e) {
-      console.warn('[LocalDB] Errore salvataggio localStorage:', e);
+    // Nessun salvataggio locale: invio diretto e serializzato su Google Drive
+    if (!skipCloud && window.driveClient && window.driveClient.isConnected()) {
+      return queueCloudUpload();
     }
-
-    if (window.Android && typeof window.Android.saveLocalDb === 'function') {
-      try {
-        window.Android.saveLocalDb(jsonStr);
-      } catch (e) {
-        console.warn('[LocalDB] Errore salvataggio Android:', e);
-      }
-    }
-
-    if (!skipCloud && window.driveClient && window.driveClient.config && window.driveClient.config.autoSync) {
-      if (uploadDebounceTimer) clearTimeout(uploadDebounceTimer);
-      uploadDebounceTimer = setTimeout(() => {
-        window.driveClient.uploadDb(db).then(res => {
-          if (res && res.success) {
-            try { localStorage.removeItem(DB_PENDING_SYNC_KEY); } catch (_) {}
-          }
-        }).catch(err => {
-          console.warn('[LocalDB] Errore autosync Google Drive:', err);
-        });
-      }, 300);
-    }
+    return Promise.resolve({ success: false, reason: 'not_connected' });
   }
 
-  // Sincronizzazione Drive-First: garantisce che Google Drive prevalga sugli archivi locali obsoleti
+  // Sincronizzazione Cloud-Only: Google Drive è sempre l'unica fonte di verità
   async function syncWithDrive(options = {}) {
     const forcePull = !!options.forcePull;
     if (syncPromise) return syncPromise;
@@ -186,61 +164,33 @@
         return { ok: false, updated: false, reason: 'offline' };
       }
 
+      // Attende eventuali upload in coda prima di leggere da Drive
+      try { await uploadQueue; } catch (_) {}
+
       const res = await window.driveClient.downloadDb();
 
       if (res && res.success && res.db) {
-        const remoteDb = res.db;
-        const remoteTime = Date.parse(remoteDb.lastModified || res.modifiedTime || '') || 0;
-        const localTime = Date.parse(db.lastModified || '') || 0;
-        const isSeed = localStorage.getItem(DB_IS_SEED_KEY) === 'true';
-        const hasPending = localStorage.getItem(DB_PENDING_SYNC_KEY) === 'true';
-
-        // Google Drive ha precedenza a meno che non ci siano modifiche locali pendenti più recenti
-        const driveWins = forcePull || isSeed || !hasPending || (remoteTime >= localTime);
-
-        if (driveWins) {
-          db = remoteDb;
-          ensureDbDefaults();
-          if (!db.lastModified && res.modifiedTime) {
-            db.lastModified = res.modifiedTime;
-          }
-          try {
-            localStorage.removeItem(DB_IS_SEED_KEY);
-            localStorage.removeItem(DB_PENDING_SYNC_KEY);
-          } catch (_) {}
-          saveDb(true);
-          return {
-            ok: true,
-            updated: true,
-            direction: 'pull',
-            count: db.members.length
-          };
-        } else {
-          // Modifiche locali offline più recenti: carica su Drive
-          const upRes = await window.driveClient.uploadDb(db);
-          if (upRes && upRes.success) {
-            try { localStorage.removeItem(DB_PENDING_SYNC_KEY); } catch (_) {}
-          }
-          return {
-            ok: !!(upRes && upRes.success),
-            updated: false,
-            direction: 'push',
-            count: db.members.length
-          };
+        db = res.db;
+        ensureDbDefaults();
+        if (!db.lastModified && res.modifiedTime) {
+          db.lastModified = res.modifiedTime;
         }
+        return {
+          ok: true,
+          updated: true,
+          direction: 'pull',
+          count: db.members.length
+        };
       }
 
       if (res && res.reason === 'not_found') {
         if (forcePull) {
           throw new Error('Nessun database trovato su Google Drive nella cartella "' + (window.driveClient.config?.folderName || 'Gestione Tralci') + '".');
         }
-        // Primo avvio su Drive: inizializza db.json sul cloud
+        // Primo avvio su Drive: inizializza db.json vuoto sul cloud
         const upRes = await window.driveClient.uploadDb(db);
-        if (upRes && upRes.success) {
-          try {
-            localStorage.removeItem(DB_IS_SEED_KEY);
-            localStorage.removeItem(DB_PENDING_SYNC_KEY);
-          } catch (_) {}
+        if (upRes && upRes.success && upRes.modifiedTime) {
+          db.lastModified = upRes.modifiedTime;
         }
         return {
           ok: !!(upRes && upRes.success),
@@ -253,7 +203,13 @@
       if (forcePull) {
         throw new Error((res && res.error) || 'Impossibile scaricare il database da Google Drive');
       }
-      return { ok: false, updated: false, reason: (res && res.reason) || 'error', error: (res && res.error) || '' };
+      return {
+        ok: false,
+        updated: false,
+        reason: (res && res.reason) || 'error',
+        needsReauth: !!(res && res.needsReauth),
+        error: (res && res.error) || ''
+      };
     })();
 
     try {
@@ -850,8 +806,12 @@
       if (window.driveClient) {
         const info = window.driveClient.getUserInfo();
         const isConn = window.driveClient.isConnected();
+        const hasToken = window.driveClient.hasActiveToken ? window.driveClient.hasActiveToken() : !!window.driveClient.getToken();
+        const status = window.driveClient.status || 'idle';
         return {
           connected: isConn,
+          hasToken,
+          needsReauth: isConn && !hasToken && status === 'reauth_required',
           configured: !!(window.driveClient.config && window.driveClient.config.clientId),
           hasCredentials: !!(window.driveClient.config && window.driveClient.config.clientId),
           clientId: window.driveClient.config?.clientId || '',
@@ -859,7 +819,8 @@
           accountName: isConn && info ? info.name : null,
           folderName: window.driveClient.config.folderName || 'Gestione Tralci',
           lastSync: window.driveClient.getLastSyncTime(),
-          lastSyncStatus: window.driveClient.status,
+          lastSyncStatus: status,
+          lastError: window.driveClient.lastError || null,
           autoSync: window.driveClient.config.autoSync
         };
       }

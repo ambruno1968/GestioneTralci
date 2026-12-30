@@ -83,82 +83,36 @@ function toast(msg, type = 'ok') {
   setTimeout(() => el.remove(), 3400);
 }
 
-// ---------------------------------------------------------------- DB locale
+// ---------------------------------------------------------------- DB in memoria (nessun salvataggio locale)
 function loadDb() {
+  // Rimuove eventuali dati di segreteria salvati in precedenza in locale
+  try { localStorage.removeItem(DB_KEY); } catch (_) {}
   try {
-    const raw = localStorage.getItem(DB_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        ...DEFAULT_DB,
-        ...parsed,
-        settings: {
-          ...DEFAULT_DB.settings,
-          ...(parsed.settings || {}),
-          tipiDocumento: Array.isArray(parsed.settings?.tipiDocumento) && parsed.settings.tipiDocumento.length
-            ? parsed.settings.tipiDocumento
-            : [...DEFAULT_TIPI],
-          tipiUtenza: Array.isArray(parsed.settings?.tipiUtenza) && parsed.settings.tipiUtenza.length
-            ? parsed.settings.tipiUtenza
-            : [...DEFAULT_UTENZE]
-        },
-        documents: Array.isArray(parsed.documents) ? parsed.documents : []
-      };
+    if (typeof indexedDB !== 'undefined') {
+      indexedDB.deleteDatabase(ATT_IDB_NAME);
     }
-  } catch (e) {
-    console.warn('Errore lettura DB:', e);
-  }
+  } catch (_) {}
   return structuredClone(DEFAULT_DB);
 }
 
 function saveDb() {
   DB.lastModified = new Date().toISOString();
-  localStorage.setItem(DB_KEY, JSON.stringify(DB));
+  // Nessuna persistenza locale in localStorage: i dati restano solo in RAM nella sessione corrente
 }
 
-// ---------------------------------------------------------------- IndexedDB Allegati
-function openAttDb() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(ATT_IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(ATT_IDB_STORE)) {
-        db.createObjectStore(ATT_IDB_STORE, { keyPath: 'id' });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
+// ---------------------------------------------------------------- Allegati solo in memoria (RAM)
+const memoryAttachments = new Map();
 
 async function idbPutFile(id, file) {
-  const db = await openAttDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(ATT_IDB_STORE, 'readwrite');
-    tx.objectStore(ATT_IDB_STORE).put({ id, name: file.name, type: file.type, size: file.size, blob: file });
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  memoryAttachments.set(id, { id, name: file.name, type: file.type, size: file.size, blob: file });
 }
 
 async function idbGetFile(id) {
-  const db = await openAttDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(ATT_IDB_STORE, 'readonly');
-    const req = tx.objectStore(ATT_IDB_STORE).get(id);
-    req.onsuccess = () => resolve(req.result || null);
-    req.onerror = () => reject(req.error);
-  });
+  return memoryAttachments.get(id) || null;
 }
 
 async function idbDeleteFile(id) {
-  const db = await openAttDb();
-  return new Promise((resolve) => {
-    const tx = db.transaction(ATT_IDB_STORE, 'readwrite');
-    tx.objectStore(ATT_IDB_STORE).delete(id);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
-  });
+  memoryAttachments.delete(id);
 }
 
 // ---------------------------------------------------------------- Protocollo automatico
@@ -297,7 +251,7 @@ function viewRegistro() {
       <div class="stat">
         <div class="k">File allegati</div>
         <div class="v">${totAllegati}</div>
-        <div class="sub">Salvati in locale (IndexedDB)</div>
+        <div class="sub">In memoria (nessun dato salvato in locale)</div>
       </div>
     </div>
 
@@ -497,8 +451,8 @@ function viewSettings() {
     <div class="card">
       <h3 style="margin-top:0;">Backup e Ripristino Registro (JSON)</h3>
       <p class="muted small" style="margin-top:-6px;">
-        I metadati del registro vengono salvati in JSON. Gli allegati binari restano salvati in IndexedDB su questo dispositivo
-        (l'integrazione cloud Google Drive sarà il passo successivo, come negli altri progetti ComeTralci).
+        Per sicurezza, nessun dato di segreteria o allegato viene memorizzato localmente sul dispositivo (né localStorage né IndexedDB).
+        Esporta il file JSON per conservare o trasferire il registro.
       </p>
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
         <button type="button" class="btn primary" data-act="backup-export">⬇️ Scarica backup JSON</button>
@@ -531,7 +485,7 @@ function openDocDialog(docId = null) {
     riferimento: '',
     importo: '',
     scadenza: '',
-    haCartaceo: true,
+    haCartaceo: false,
     protocolloSuCartaceo: false,
     archiviatoSegreteria: false,
     faldone: '',
@@ -622,9 +576,15 @@ function openDocDialog(docId = null) {
       </div>
 
       <div>
-        <label class="field">Allegati (PDF, immagini, documenti)
-          <input type="file" id="dlg-files" multiple>
-        </label>
+        <div class="field-label">Allegati (PDF, immagini, documenti)</div>
+        <div class="file-dropzone" id="dlg-dropzone" role="button" tabindex="0" aria-label="Trascina qui i file o clicca per selezionarli">
+          <input type="file" id="dlg-files" multiple style="display:none;">
+          <span class="file-dropzone-icon">📎</span>
+          <div class="file-dropzone-text">
+            <strong>Trascina qui i file</strong> oppure <span class="file-dropzone-link">sfoglia dal dispositivo</span>
+          </div>
+          <div class="file-dropzone-hint">PDF, immagini o documenti (selezione multipla)</div>
+        </div>
         <div class="att-list" id="dlg-att-list">
           ${renderAttachmentRows(d.id, d.attachments || [])}
         </div>
@@ -709,16 +669,67 @@ function openDocDialog(docId = null) {
   tipoSel?.addEventListener('change', syncUtenzaVis);
   syncUtenzaVis();
 
-  // Gestione file in ingresso
-  $('#dlg-files')?.addEventListener('change', e => {
-    pendingFiles = [...pendingFiles, ...Array.from(e.target.files || [])];
-    const extra = pendingFiles.map(f => `
+  // Gestione file in ingresso (click + drag & drop)
+  const fileInput = $('#dlg-files');
+  const dropzone = $('#dlg-dropzone');
+  const attListEl = $('#dlg-att-list');
+
+  const renderPendingAndSaved = () => {
+    const extra = pendingFiles.map((f, idx) => `
       <div class="att-item">
         <span class="att-meta">📄 <b>${esc(f.name)}</b> <span class="muted small">(${fmtBytes(f.size)} · da salvare)</span></span>
+        <button type="button" class="btn small danger" data-remove-pending="${idx}" title="Rimuovi file in coda">✕</button>
       </div>
     `).join('');
-    $('#dlg-att-list').innerHTML = renderAttachmentRows(d.id, d.attachments || []) + extra;
+    attListEl.innerHTML = renderAttachmentRows(d.id, d.attachments || []) + extra;
+    attListEl.querySelectorAll('[data-remove-pending]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const i = Number(btn.getAttribute('data-remove-pending'));
+        pendingFiles.splice(i, 1);
+        renderPendingAndSaved();
+      });
+    });
+  };
+
+  const addFiles = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+    pendingFiles = [...pendingFiles, ...incoming];
+    renderPendingAndSaved();
+  };
+
+  fileInput?.addEventListener('change', e => {
+    addFiles(e.target.files);
+    fileInput.value = '';
   });
+
+  if (dropzone && fileInput) {
+    dropzone.addEventListener('click', () => fileInput.click());
+    dropzone.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
+    ['dragenter', 'dragover'].forEach(ev => {
+      dropzone.addEventListener(ev, e => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzone.classList.add('dragover');
+      });
+    });
+    ['dragleave', 'drop'].forEach(ev => {
+      dropzone.addEventListener(ev, e => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (ev === 'dragleave' && dropzone.contains(e.relatedTarget)) return;
+        dropzone.classList.remove('dragover');
+      });
+    });
+    dropzone.addEventListener('drop', e => {
+      addFiles(e.dataTransfer?.files);
+    });
+  }
 }
 
 function renderAttachmentRows(docId, list) {
