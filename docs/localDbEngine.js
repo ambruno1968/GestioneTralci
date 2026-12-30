@@ -97,15 +97,17 @@
     db.families = Array.isArray(db.families) ? db.families : [];
     db.settings = db.settings || {};
     db.auditLog = Array.isArray(db.auditLog) ? db.auditLog : [];
-    if (!Array.isArray(db.docCategories) || db.docCategories.length === 0) {
-      db.docCategories = [
-        'Certificato di Battesimo',
-        'Attestato di Trasferimento',
-        'Documento di Identità / CF',
-        'Modulo Privacy Firmato',
-        'Certificato di Matrimonio',
-        'Altro Documento'
-      ];
+    if (!Array.isArray(db.docCategories)) {
+      db.docCategories = Array.isArray(db.settings.categorieDocumenti)
+        ? [...db.settings.categorieDocumenti]
+        : [
+            'Certificato di Battesimo',
+            'Attestato di Trasferimento',
+            'Documento di Identità / CF',
+            'Modulo Privacy Firmato',
+            'Certificato di Matrimonio',
+            'Altro Documento'
+          ];
     }
   }
 
@@ -751,31 +753,50 @@
     }
 
     if (pathname === '/api/settings/doc-categories' && method === 'POST') {
-      const { action, category, oldName, newName } = body;
-      db.docCategories = db.docCategories || [];
+      const { action, oldName, newName, categories } = body;
+      const targetName = String(body.name || body.category || '').trim();
+      const DEFAULT_DOC_CATS = [
+        'Certificato di Battesimo',
+        'Attestato di Trasferimento',
+        'Documento di Identità / CF',
+        'Modulo Privacy Firmato',
+        'Certificato di Matrimonio',
+        'Altro Documento'
+      ];
+      db.docCategories = Array.isArray(db.docCategories) ? db.docCategories : [...DEFAULT_DOC_CATS];
+      let updatedCount = 0;
 
-      if (action === 'add' && category) {
-        const cat = category.trim();
-        if (cat && !db.docCategories.includes(cat)) {
-          db.docCategories.push(cat);
+      if (action === 'add' && targetName) {
+        if (!db.docCategories.some(c => c.toLowerCase() === targetName.toLowerCase())) {
+          db.docCategories.push(targetName);
         }
       } else if (action === 'rename' && oldName && newName) {
-        const idx = db.docCategories.indexOf(oldName.trim());
-        if (idx !== -1) {
-          db.docCategories[idx] = newName.trim();
-          // Aggiorna anche gli allegati dei membri
+        const oldTrim = String(oldName).trim();
+        const newTrim = String(newName).trim();
+        const idx = db.docCategories.findIndex(c => c.toLowerCase() === oldTrim.toLowerCase());
+        if (idx !== -1 && newTrim) {
+          db.docCategories[idx] = newTrim;
           db.members.forEach(m => {
             (m.allegati || []).forEach(a => {
-              if (a.categoria === oldName.trim()) a.categoria = newName.trim();
+              if ((a.categoria || '').toLowerCase() === oldTrim.toLowerCase()) {
+                a.categoria = newTrim;
+                updatedCount++;
+              }
             });
           });
         }
-      } else if (action === 'delete' && category) {
-        db.docCategories = db.docCategories.filter(c => c !== category.trim());
+      } else if (action === 'delete' && targetName) {
+        db.docCategories = db.docCategories.filter(c => c.toLowerCase() !== targetName.toLowerCase());
+      } else if (action === 'saveAll' && Array.isArray(categories)) {
+        db.docCategories = categories.map(c => String(c).trim()).filter(Boolean);
+      } else if (action === 'reset') {
+        db.docCategories = [...DEFAULT_DOC_CATS];
       }
 
+      db.settings = db.settings || {};
+      db.settings.categorieDocumenti = [...db.docCategories];
       saveDb();
-      return { categories: db.docCategories };
+      return { categories: db.docCategories, updatedCount };
     }
 
     // 6. ESPORTAZIONE E IMPORTAZIONE

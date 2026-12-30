@@ -817,6 +817,225 @@ async function handleExportCsvAction(url = '/api/export/csv') {
   }
 }
 
+function crc32Bytes(bytes) {
+  let c = -1;
+  for (let i = 0; i < bytes.length; i++) {
+    c ^= bytes[i];
+    for (let k = 0; k < 8; k++) {
+      c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+    }
+  }
+  return (c ^ -1) >>> 0;
+}
+
+function buildZipStore(files) {
+  const enc = new TextEncoder();
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const f of files) {
+    const nameBytes = enc.encode(f.name);
+    const dataBytes = typeof f.data === 'string' ? enc.encode(f.data) : f.data;
+    const crc = crc32Bytes(dataBytes);
+    const size = dataBytes.length;
+
+    const lfh = new Uint8Array(30 + nameBytes.length);
+    const ldv = new DataView(lfh.buffer);
+    ldv.setUint32(0, 0x04034b50, true);
+    ldv.setUint16(4, 20, true);
+    ldv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+    ldv.setUint16(8, 0, true);      // STORE (no compression)
+    ldv.setUint16(10, 0, true);
+    ldv.setUint16(12, 0, true);
+    ldv.setUint32(14, crc, true);
+    ldv.setUint32(18, size, true);
+    ldv.setUint32(22, size, true);
+    ldv.setUint16(26, nameBytes.length, true);
+    ldv.setUint16(28, 0, true);
+    lfh.set(nameBytes, 30);
+
+    localParts.push(lfh, dataBytes);
+
+    const cdh = new Uint8Array(46 + nameBytes.length);
+    const cdv = new DataView(cdh.buffer);
+    cdv.setUint32(0, 0x02014b50, true);
+    cdv.setUint16(4, 20, true);
+    cdv.setUint16(6, 20, true);
+    cdv.setUint16(8, 0x0800, true); // UTF-8 filename flag
+    cdv.setUint16(10, 0, true);
+    cdv.setUint16(12, 0, true);
+    cdv.setUint16(14, 0, true);
+    cdv.setUint32(16, crc, true);
+    cdv.setUint32(20, size, true);
+    cdv.setUint32(24, size, true);
+    cdv.setUint16(28, nameBytes.length, true);
+    cdv.setUint16(30, 0, true);
+    cdv.setUint16(32, 0, true);
+    cdv.setUint16(34, 0, true);
+    cdv.setUint16(36, 0, true);
+    cdv.setUint32(38, 0, true);
+    cdv.setUint32(42, offset, true);
+    cdh.set(nameBytes, 46);
+
+    centralParts.push(cdh);
+    offset += lfh.length + size;
+  }
+
+  let centralSize = 0;
+  for (const p of centralParts) centralSize += p.length;
+
+  const eocd = new Uint8Array(22);
+  const edv = new DataView(eocd.buffer);
+  edv.setUint32(0, 0x06054b50, true);
+  edv.setUint16(4, 0, true);
+  edv.setUint16(6, 0, true);
+  edv.setUint16(8, files.length, true);
+  edv.setUint16(10, files.length, true);
+  edv.setUint32(12, centralSize, true);
+  edv.setUint32(16, offset, true);
+  edv.setUint16(20, 0, true);
+
+  const totalSize = offset + centralSize + eocd.length;
+  const out = new Uint8Array(totalSize);
+  let pos = 0;
+  for (const p of localParts) { out.set(p, pos); pos += p.length; }
+  for (const p of centralParts) { out.set(p, pos); pos += p.length; }
+  out.set(eocd, pos);
+  return out;
+}
+
+function xlsxColName(idx) {
+  let n = idx + 1;
+  let s = '';
+  while (n > 0) {
+    const r = (n - 1) % 26;
+    s = String.fromCharCode(65 + r) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+function xmlEscape(v) {
+  return String(v ?? '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function buildXlsxBytes(sheetName, headers, rows) {
+  const safeSheet = xmlEscape(String(sheetName || 'Registro').replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || 'Registro');
+
+  // Calcola larghezze colonne automatiche
+  const colWidths = headers.map((h, ci) => {
+    let maxLen = String(h).length;
+    for (const r of rows) {
+      const len = String(r[ci] ?? '').length;
+      if (len > maxLen) maxLen = len;
+    }
+    return Math.min(48, Math.max(10, maxLen + 3));
+  });
+
+  const colsXml = '<cols>' + colWidths.map((w, i) =>
+    `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`
+  ).join('') + '</cols>';
+
+  const makeRowXml = (cells, rowIdx, styleIdx) =>
+    `<row r="${rowIdx}">` + cells.map((val, ci) => {
+      const ref = `${xlsxColName(ci)}${rowIdx}`;
+      const txt = xmlEscape(val);
+      return `<c r="${ref}" s="${styleIdx}" t="inlineStr"><is><t xml:space="preserve">${txt}</t></is></c>`;
+    }).join('') + '</row>';
+
+  const sheetDataRows = [
+    makeRowXml(headers, 1, 1),
+    ...rows.map((r, i) => makeRowXml(r, i + 2, 2))
+  ].join('');
+
+  const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>`;
+
+  const rootRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+  const workbook = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="${safeSheet}" sheetId="1" r:id="rId1"/>
+  </sheets>
+</workbook>`;
+
+  const workbookRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="2">
+    <font><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
+    <font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF0B192C"/><bgColor indexed="64"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFCBD5E1"/></left>
+      <right style="thin"><color rgb="FFCBD5E1"/></right>
+      <top style="thin"><color rgb="FFCBD5E1"/></top>
+      <bottom style="thin"><color rgb="FFCBD5E1"/></bottom>
+      <diagonal/>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="3">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="49" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyNumberFormat="1"><alignment vertical="center"/></xf>
+  </cellXfs>
+</styleSheet>`;
+
+  const sheet1 = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  ${colsXml}
+  <sheetData>${sheetDataRows}</sheetData>
+</worksheet>`;
+
+  return buildZipStore([
+    { name: '[Content_Types].xml', data: contentTypes },
+    { name: '_rels/.rels', data: rootRels },
+    { name: 'xl/workbook.xml', data: workbook },
+    { name: 'xl/_rels/workbook.xml.rels', data: workbookRels },
+    { name: 'xl/styles.xml', data: styles },
+    { name: 'xl/worksheets/sheet1.xml', data: sheet1 }
+  ]);
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 async function handleExportExcelAction(url = '/api/export/excel') {
   const parsed = new URL(url, 'http://localhost');
   const reg = parsed.searchParams.get('registro') || state.currentTab || 'tutti';
@@ -831,79 +1050,48 @@ async function handleExportExcelAction(url = '/api/export/excel') {
     'Consenso WhatsApp', 'Consenso Foto/Video', 'Note'
   ];
 
-  const rowsHtml = list.map(m => {
-    const cols = [
-      m.protocollo ?? m.id ?? '',
-      m.cognome || '',
-      m.nome || '',
-      m.luogoNascita || '',
-      m.provinciaNascita || '',
-      m.dataNascita || '',
-      calcAge(m.dataNascita) ?? '',
-      m.codiceFiscale || '',
-      m.statoCivile || '',
-      m.indirizzo || '',
-      m.comune || '',
-      m.provincia || '',
-      m.telefono || '',
-      m.email || '',
-      m.titoloStudio || '',
-      m.professione || '',
-      m.battesimoAcqua ? 'Sì' : 'No',
-      m.dataBA || '',
-      m.battesimoSpiritoSanto ? 'Sì' : 'No',
-      m.dataSS || '',
-      m.ruolo || (m.battesimoAcqua ? 'Effettivo' : 'Aderente'),
-      m.isVedovo ? 'Sì' : 'No',
-      m.isSostenuto ? 'Sì' : 'No',
-      m.dettaglioSostegno || '',
-      m.stato || 'Attivo',
-      m.consensoWhatsApp || '',
-      m.consensoFotoVideo || '',
-      m.note || ''
-    ];
-    return '<tr>' + cols.map(v => `<td>${escapeHtml(String(v))}</td>`).join('') + '</tr>';
-  }).join('');
+  const rows = list.map(m => [
+    m.protocollo ?? m.id ?? '',
+    m.cognome || '',
+    m.nome || '',
+    m.luogoNascita || '',
+    m.provinciaNascita || '',
+    m.dataNascita || '',
+    calcAge(m.dataNascita) ?? '',
+    m.codiceFiscale || '',
+    m.statoCivile || '',
+    m.indirizzo || '',
+    m.comune || '',
+    m.provincia || '',
+    m.telefono || '',
+    m.email || '',
+    m.titoloStudio || '',
+    m.professione || '',
+    m.battesimoAcqua ? 'Sì' : 'No',
+    m.dataBA || '',
+    m.battesimoSpiritoSanto ? 'Sì' : 'No',
+    m.dataSS || '',
+    m.ruolo || (m.battesimoAcqua ? 'Effettivo' : 'Aderente'),
+    m.isVedovo ? 'Sì' : 'No',
+    m.isSostenuto ? 'Sì' : 'No',
+    m.dettaglioSostegno || '',
+    m.stato || 'Attivo',
+    m.consensoWhatsApp || '',
+    m.consensoFotoVideo || '',
+    m.note || ''
+  ]);
 
-  const sheetName = String(meta.title || 'Registro').replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || 'Registro';
-
-  const xlsHtml = `\uFEFF<!DOCTYPE html>
-<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
-<head>
-<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
-<meta charset="utf-8">
-<!--[if gte mso 9]><xml>
- <x:ExcelWorkbook>
-  <x:ExcelWorksheets>
-   <x:ExcelWorksheet>
-    <x:Name>${escapeHtml(sheetName)}</x:Name>
-    <x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions>
-   </x:ExcelWorksheet>
-  </x:ExcelWorksheets>
- </x:ExcelWorkbook>
-</xml><![endif]-->
-<style>
-  table { border-collapse: collapse; font-family: Arial, sans-serif; font-size: 10pt; }
-  th { background-color: #0b192c; color: #ffffff; font-weight: bold; border: 1px solid #94a3b8; padding: 6px 8px; text-align: left; }
-  td { border: 1px solid #cbd5e1; padding: 4px 8px; vertical-align: middle; mso-number-format:"\\@"; }
-</style>
-</head>
-<body>
-<table>
-  <thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>
-  <tbody>${rowsHtml}</tbody>
-</table>
-</body>
-</html>`;
+  const xlsxBytes = buildXlsxBytes(meta.title || 'Registro', headers, rows);
+  const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
   const suffix = reg && reg !== 'all' ? `_${reg}` : '';
   const searchSuffix = state.search && state.search.trim() ? '_filtrato' : '';
-  const fileName = `Registro_Membri${suffix}${searchSuffix}_${new Date().toISOString().slice(0, 10)}.xls`;
+  const fileName = `Registro_Membri${suffix}${searchSuffix}_${new Date().toISOString().slice(0, 10)}.xlsx`;
 
   if (!window.PWA_STANDALONE && window.Android && typeof window.Android.saveFile === 'function') {
-    window.Android.saveFile(fileName, utf8ToBase64(xlsHtml), 'application/vnd.ms-excel;charset=utf-8;');
+    window.Android.saveFile(fileName, bytesToBase64(xlsxBytes), mime);
   } else {
-    const blob = new Blob([xlsHtml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+    const blob = new Blob([xlsxBytes], { type: mime });
     const blobUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = blobUrl;
@@ -912,7 +1100,7 @@ async function handleExportExcelAction(url = '/api/export/excel') {
     link.click();
     document.body.removeChild(link);
     setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
-    toast(`Esportazione Excel (.xls) completata (${list.length} membri)!`, 'ok');
+    toast(`Esportazione Excel (.xlsx) completata (${list.length} membri)!`, 'ok');
   }
 }
 
@@ -1069,7 +1257,7 @@ function renderDashboard(container) {
       </div>
       <div class="spacer"></div>
       <a href="/api/print/register" target="_blank" class="btn">🖨️ Stampa Registro A4</a>
-      <a href="/api/export/excel?registro=tutti" class="btn success">📊 Esporta Excel (.xls)</a>
+      <a href="/api/export/excel?registro=tutti" class="btn success">📊 Esporta Excel (.xlsx)</a>
       <button class="btn primary" id="btn-quick-new-member">+ Nuovo Membro</button>
     </div>
 
@@ -1232,7 +1420,7 @@ function renderRegistro(container, tipo = 'tutti') {
         </button>
         <div class="toolbar-menu-dropdown" role="menu">
           <a href="${meta.printUrl}" target="_blank" role="menuitem">🖨️ ${meta.printLabel}</a>
-          <a href="/api/export/excel?registro=${tipo}" role="menuitem">📊 Esporta Excel (.xls)</a>
+          <a href="/api/export/excel?registro=${tipo}" role="menuitem">📊 Esporta Excel (.xlsx)</a>
         </div>
       </div>
       <button class="btn small primary" id="btn-add-reg-member">+ Nuovo Membro</button>
@@ -2556,10 +2744,10 @@ function renderImpostazioni(container) {
           <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:16px; margin-bottom:20px;">
             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:16px; display:flex; flex-direction:column; justify-content:space-between;">
               <div>
-                <div style="font-weight:700; color:#0f172a; margin-bottom:4px; font-size:14px;">📊 Esportazione Excel (.xls)</div>
-                <div class="muted small" style="margin-bottom:14px;">Scarica l'elenco anagrafico dei membri in formato Excel (.xls) compatibile con Microsoft Excel, Calc o Google Fogli.</div>
+                <div style="font-weight:700; color:#0f172a; margin-bottom:4px; font-size:14px;">📊 Esportazione Excel (.xlsx)</div>
+                <div class="muted small" style="margin-bottom:14px;">Scarica l'elenco anagrafico dei membri in formato Excel (.xlsx) compatibile con Microsoft Excel, Calc o Google Fogli.</div>
               </div>
-              <a href="/api/export/excel?registro=tutti" class="btn success" style="text-align:center;">📊 Scarica Tabella Membri (.xls)</a>
+              <a href="/api/export/excel?registro=tutti" class="btn success" style="text-align:center;">📊 Scarica Tabella Membri (.xlsx)</a>
             </div>
 
             <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:16px; display:flex; flex-direction:column; justify-content:space-between;">
@@ -4013,7 +4201,7 @@ function renderWiki(container) {
       <div>
         <h2 style="font-size:18px; margin:0; display:flex; align-items:center; gap:8px;">
           📖 Manuale d'Uso &amp; Wiki di GestioneTralci
-          <span class="badge effettivo" style="font-size:12px;">v2.10.0</span>
+          <span class="badge effettivo" style="font-size:12px;">v2.10.1</span>
         </h2>
         <div class="muted small">Guida operativa completa, registri canonici, fascicoli membri, famiglie e cloud sync</div>
       </div>
